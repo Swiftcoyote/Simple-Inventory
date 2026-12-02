@@ -2979,6 +2979,9 @@ export default {
     ['colAdded', 'Added', 'How many were added in these dates', 'simple', 'stock'],
     ['colUsed', 'Used', 'How many were used in these dates', 'simple', 'stock'],
     ['colEnd', 'In stock', 'How many we have at the end of these dates', 'simple', 'stock'],
+    ['colLow', 'Low-stock level', 'The number each product warns at (Low at)', 'simple', 'stock'],
+    ['colLeft', 'Left before low', 'How many are left before the warning: in stock minus Low at', 'simple', 'stock'],
+    ['sortLow', 'Closest to low first', 'Put the products nearest their warning at the top. Otherwise in part-number order', 'simple', 'stock'],
     ['locs', 'Show storage locations', 'Where each product is kept', 'simple', 'stock'],
     ['monthly', 'Used each month', 'One column per month, with a total', 'simple'],
     ['byProd', 'By product', 'Start, added, used and end for each product, and when it was last used', 'details'],
@@ -2991,7 +2994,7 @@ export default {
   const ALL_SECS = REP_SECTIONS.map(x => x[0]);
   const secSet = (...keys) => Object.fromEntries(ALL_SECS.map(k => [k, keys.includes(k)]));
   const PRESETS = [
-    { key: 'stock', icon: '📦', name: 'Stock & reorder', desc: 'How many we have and what to reorder', title: 'Stock & reorder report', period: '2weeks', secs: secSet('reorder', 'totals', 'stock', 'colEnd') },
+    { key: 'stock', icon: '📦', name: 'Stock & reorder', desc: 'How many we have and what to reorder', title: 'Stock & reorder report', period: '2weeks', secs: secSet('reorder', 'totals', 'stock', 'colEnd', 'colLow', 'colLeft') },
     { key: 'monthly', icon: '📅', name: 'Monthly use', desc: 'How much was used each month', title: 'Monthly use report', period: '3months', secs: secSet('totals', 'monthly') },
     { key: 'total', icon: '🏁', name: 'Project total', desc: 'Everything used from start to end', title: 'Project total report', period: 'whole', secs: secSet('totals', 'stock', 'colAdded', 'colUsed', 'colEnd', 'monthly') },
     { key: 'detail', icon: '🔍', name: 'Detailed report', desc: 'Who added or took what, and when', title: 'Detailed report', period: null, secs: secSet(...ALL_SECS) },
@@ -3004,6 +3007,8 @@ export default {
     if (!st.secs) { st.preset = 'stock'; st.secs = { ...PRESETS[0].secs }; }
     // 1.18: Stock on hand columns. Reports saved by 1.17 showed all three.
     if (!('colEnd' in st.secs)) st.secs.colAdded = st.secs.colUsed = st.secs.colEnd = true;
+    // 1.20: Stock & reorder now also shows Low at and Left before low
+    if (!('colLow' in st.secs) && st.preset === 'stock') st.secs.colLow = st.secs.colLeft = true;
     for (const k of ALL_SECS) st.secs[k] = !!st.secs[k];
     if (st.period === '30') st.period = 'month';
     return st;
@@ -3129,12 +3134,24 @@ export default {
       const a = byProd.get(p.id);
       if (!a || !keep(a)) continue;
       const k = keyOf(p);
-      if (!simple.has(k)) simple.set(k, { key: k, product: p, added: 0, used: 0, end: 0, low: false, projects: [], places: new Map() });
+      if (!simple.has(k)) simple.set(k, { key: k, product: p, added: 0, used: 0, end: 0, low: false, projects: [], places: new Map(), copies: 0, levels: [] });
       const o = simple.get(k);
-      o.added += a.added; o.used += a.used; o.end += a.end;
+      o.added += a.added; o.used += a.used; o.end += a.end; o.copies++;
       if (DB.isLow(p)) o.low = true;
-      if (a.end || DB.isLow(p)) o.projects.push([pName[p.projectId], a.end, DB.isLow(p)]);
+      const lv = p.lowStockAt ?? null;
+      if (a.end || DB.isLow(p) || lv != null) o.projects.push([pName[p.projectId], a.end, DB.isLow(p), lv]);
+      if (lv != null) o.levels.push({ end: a.end, level: lv });
       for (const [hk, q] of hand.get(p.id) || []) { const l = hk.split('\u0000')[0]; if (q) o.places.set(l, (o.places.get(l) || 0) + q); }
+    }
+    // 1.20: Low at and Left before low. One copy: its number. Several projects: Low at is
+    // listed per project, and Left before low is the closest one (smallest).
+    for (const o of simple.values()) {
+      o.lowAt = o.copies === 1 && o.levels.length ? o.levels[0].level : null;
+      o.left = o.levels.length ? Math.min(...o.levels.map(x => x.end - x.level)) : null;
+    }
+    if (st.secs?.sortLow) {
+      const ordered = [...simple.values()].sort((a, b) => (a.left == null) - (b.left == null) || (a.left ?? 0) - (b.left ?? 0));
+      simple.clear(); for (const o of ordered) simple.set(o.key, o);   // stable sort keeps part-number order within ties
     }
     const used = [...monthly].map(([k, mm]) => {
       const p = products.find(x => keyOf(x) === k);
@@ -3243,17 +3260,20 @@ export default {
       ${showStock ? '' : `<p class="hint">In stock is left out while a team member is picked, because stock isn't owned by a team member.</p>`}`;
     // 1.18: the Added, Used and In stock columns each have a checkbox
     const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock;
+    const cL = secs.colLow, cR = secs.colLeft && showStock;   // 1.20
+    const leftTxt = (n) => n == null ? '–' : n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0';
     const stockHtml = () => `<h2 class="section">Stock on hand</h2>
       ${r.simple.length ? `<div class="card tcard"><table class="stbl">
-        <thead><tr><th>Product</th>${cA ? '<th class="n">Added</th>' : ''}${cU ? '<th class="n">Used</th>' : ''}${cE ? '<th class="n">In stock</th>' : ''}</tr></thead>
+        <thead><tr><th>Product</th>${cA ? '<th class="n">Added</th>' : ''}${cU ? '<th class="n">Used</th>' : ''}${cE ? '<th class="n">In stock</th>' : ''}${cL ? '<th class="n">Low at</th>' : ''}${cR ? '<th class="n">Left<br>before low</th>' : ''}</tr></thead>
         <tbody>${r.simple.map(o => {
           const sub = [
-            many && cE && o.projects.length ? `<div class="loc">${o.projects.map(([n, q, lo]) => `${esc(n)}: ${lo ? `<b class="warn">${q} ⚠</b>` : q}`).join(' · ')}</div>` : '',
+            many && (cE || cL || cR) && o.projects.length ? `<div class="loc">${o.projects.map(([n, q, lo, lv]) => `${esc(n)}: ${lo ? `<b class="warn">${q} ⚠</b>` : q}${(cL || cR) && lv != null ? ` (low at ${lv})` : ''}`).join(' · ')}</div>` : '',
             secs.locs && o.places.size ? `<div class="loc">📍 ${[...o.places].sort((a, b) => (a[0] === '') - (b[0] === '') || nat(a[0], b[0])).map(([l, q]) => `${esc(l || NOT_SET)}: ${q}`).join(' · ')}</div>` : '',
           ].join('');
-          return `<tr>${pCell(o.product, sub)}${cA ? `<td class="n">${o.added}</td>` : ''}${cU ? `<td class="n">${o.used}</td>` : ''}${cE ? `<td class="n ${o.low && !many ? 'warn' : ''}">${o.end}${o.low && !many ? ' ⚠' : ''}</td>` : ''}</tr>`;
+          return `<tr>${pCell(o.product, sub)}${cA ? `<td class="n">${o.added}</td>` : ''}${cU ? `<td class="n">${o.used}</td>` : ''}${cE ? `<td class="n ${o.low && !many ? 'warn' : ''}">${o.end}${o.low && !many ? ' ⚠' : ''}</td>` : ''}${cL ? `<td class="n">${o.lowAt != null ? o.lowAt : o.levels.length ? '<span class="rp-ds">by<br>project</span>' : '–'}</td>` : ''}${cR ? `<td class="n ${o.left != null && o.left <= 0 ? 'warn' : ''}">${leftTxt(o.left)}</td>` : ''}</tr>`;
         }).join('')}</tbody></table></div>
-        ${cE && r.simple.some(o => o.low) ? `<p class="hint">⚠ = at or below its low-stock warning${many ? ' in that project' : ''}.</p>` : ''}`
+        ${cE && r.simple.some(o => o.low) ? `<p class="hint">⚠ = at or below its low-stock warning${many ? ' in that project' : ''}.</p>` : ''}
+        ${cL || cR ? `<p class="hint">${cL ? 'Low at = the low-stock warning number. ' : ''}${cR ? `Left before low = in stock minus Low at${many ? ', for the project closest to its warning' : ''}; 0 or less is in red. ` : ''}– = no warning set.</p>` : ''}`
         : `<div class="card banner">Nothing was added, used or in stock for these dates.</div>`}`;
     const monthlyHtml = () => {
       if (!r.used.length) return `<h2 class="section">Used each month</h2><div class="card banner">Nothing was used in these dates.</div>`;
@@ -3383,7 +3403,7 @@ export default {
     sb.ontoggle = () => { st.secsOpen = sb.open; saveRep(); };
     for (const k of ALL_SECS) f.elements[`sec-${k}`].onchange = (e) => {
       st.secs[k] = e.target.checked;
-      if (k === 'stock' && !e.target.checked) st.secs.locs = false;
+      if (k === 'stock' && !e.target.checked) st.secs.locs = st.secs.sortLow = false;
       // still matches a big button? keep it picked; otherwise it's a custom report
       const same = PRESETS.find(x => x.key === st.preset && ALL_SECS.every(s => !!x.secs[s] === !!st.secs[s]));
       if (!same) st.preset = 'custom';
@@ -3438,10 +3458,11 @@ export default {
       sum.push([r.total.added, r.total.used, ...(showStock ? [r.total.end] : []), r.total.count]);
     }
     if (anyData && secs.stock) {
-      const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock;
-      sum.push([], ['Stock on hand'], ['Part number', 'Description', ...(cA ? ['Added'] : []), ...(cU ? ['Used'] : []), ...(cE ? ['In stock', 'Low'] : []), ...(many && cE ? ['Projects'] : []), ...(secs.locs ? ['Storage locations'] : [])]);
+      const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock, cL = secs.colLow, cR = secs.colLeft && showStock, cP = many && (cE || cL || cR);
+      sum.push([], ['Stock on hand'], ['Part number', 'Description', ...(cA ? ['Added'] : []), ...(cU ? ['Used'] : []), ...(cE ? ['In stock', 'Low'] : []), ...(cL ? ['Low at'] : []), ...(cR ? ['Left before low'] : []), ...(cP ? ['Projects'] : []), ...(secs.locs ? ['Storage locations'] : [])]);
       for (const o of r.simple) sum.push([pn(o.product), ds(o.product), ...(cA ? [o.added] : []), ...(cU ? [o.used] : []), ...(cE ? [o.end, o.low ? 'Yes' : ''] : []),
-        ...(many && cE ? [o.projects.map(([n, q, lo]) => `${n}: ${q}${lo ? ' (low)' : ''}`).join('; ')] : []),
+        ...(cL ? [o.lowAt != null ? o.lowAt : o.levels.length ? 'By project' : ''] : []), ...(cR ? [o.left ?? ''] : []),
+        ...(cP ? [o.projects.map(([n, q, lo, lv]) => `${n}: ${q}${(cL || cR) && lv != null ? ` (low at ${lv})` : ''}${lo ? ' (low)' : ''}`).join('; ')] : []),
         ...(secs.locs ? [[...o.places].map(([l, q]) => `${orName(l)}: ${q}`).join('; ')] : [])]);
     }
     if (anyData && secs.monthly) {
@@ -3683,7 +3704,7 @@ export default {
       ['Storage location photos', 'Tap <b>Lists</b> › <b>Storage Locations</b> and tap a location. Tap <b>+ Add photo</b>, take a photo or choose one from your library, then give it a name, like Door or Shelves. Add as many as you like. Tap a photo to see it full size, swipe to see the next one, pinch or double-tap to zoom, and use <b>Rename</b> or <b>Delete</b> at the bottom.'],
       ['Project product owners', 'When you create a project, tap the product owners who own the material on it (or type a new one). They show first when you add stock in that project, and if there is only one it is filled in for you. To change them, open the project and tap <b>⋮</b> › <b>Product owners for this project</b>.'],
       ['Team members', 'Add, Remove, Move and Correct stock count ask which <b>Team Member</b> is doing it. Pick a name, or choose <b>+ New team member…</b> to type one. The last name you picked is filled in next time. To rename or remove names, tap <b>Lists</b> (bottom of the screen) › <b>Team Members</b>. Renaming changes the name on every entry. Entries from before version 1.6 show Team Member as <b>Not set</b>; tap one in History and <b>Edit</b> it to fill it in.'],
-      ['Reports', 'Tap the <b>Reports</b> tab at the bottom of the screen, or open a project and tap <b>⋮</b> › <b>Reports</b>. Tap one of the big buttons: <b>Stock &amp; reorder</b> (what to reorder, how many you have, and the totals), <b>Monthly use</b> (how much of each product was used each month), <b>Project total</b> (the whole project, from its first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when). Then pick a project or All projects and the dates. To choose exactly what is in the report, tap <b>What\'s in the report</b> and tick or untick each section: Reorder list, Totals, Stock on hand (tick <b>Added</b>, <b>Used</b> and <b>In stock</b> to pick its columns, and <b>Show storage locations</b> to see where each product is kept), Used each month, and the details: By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers your choice. Tap <b>Filters</b> to look at one storage location, product owner, team member or product. Tap <b>Preview report</b> to see it exactly as the PDF will look, then <b>Print / save PDF</b> or <b>Close</b>. Tap <b>Print / save PDF</b> to print it or save it as a PDF to email (on iPhone, tap the Share button on the print screen), or <b>Share spreadsheet</b> for a CSV file with the same sections.'],
+      ['Reports', 'Tap the <b>Reports</b> tab at the bottom of the screen, or open a project and tap <b>⋮</b> › <b>Reports</b>. Tap one of the big buttons: <b>Stock &amp; reorder</b> (what to reorder, how many you have, and the totals), <b>Monthly use</b> (how much of each product was used each month), <b>Project total</b> (the whole project, from its first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when). Then pick a project or All projects and the dates. To choose exactly what is in the report, tap <b>What\'s in the report</b> and tick or untick each section: Reorder list, Totals, Stock on hand (tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b> to pick its columns, <b>Closest to low first</b> to put the products nearest their warning at the top, and <b>Show storage locations</b> to see where each product is kept), Used each month, and the details: By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers your choice. Tap <b>Filters</b> to look at one storage location, product owner, team member or product. Tap <b>Preview report</b> to see it exactly as the PDF will look, then <b>Print / save PDF</b> or <b>Close</b>. Tap <b>Print / save PDF</b> to print it or save it as a PDF to email (on iPhone, tap the Share button on the print screen), or <b>Share spreadsheet</b> for a CSV file with the same sections.'],
       ['Moving stock', 'To move stock between storage locations or product owners (for example from Bin A to the truck), open the product and tap <b>⇄ Move</b>. Pick where it comes from, where it goes, and how many. The total stays the same and History shows one "Moved" entry.'],
       ['Low-stock warning', 'Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>). Enter a number: when the stock is at or below it, the product shows a red <b>Low</b> tag, the project shows how many products are low, and <b>Low stock only</b> lists just those. Leave it empty to turn the warning off. On the <b>Inventory</b> tab product page you can set it for each project at once. You can also set it when adding a product, when adding stock, or with <b>⋮</b> › <b>Edit product and photos</b>.'],
       ['History', "Open a product to see every change, newest first: the date, whether it was added, removed or moved, the quantity, the storage location and product owner, the team member, the total before → after, and the note."],

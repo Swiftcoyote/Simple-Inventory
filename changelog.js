@@ -4,6 +4,18 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.20', build: 23, date: '2026-12-02',
+    title: 'Low-stock levels in reports',
+    changes: [
+      'Under Stock on hand in What\'s in the report, tick the new Low-stock level box to add a Low at column with each product\'s warning number. A dash means no warning is set.',
+      'Tick Left before low to see how many are left before the warning, like +3, 0 or −2. 0 or less is in red, so the office can see how close you are.',
+      'Tick Closest to low first to put the products nearest their warning at the top of the table.',
+      'With All projects picked, each project\'s warning is shown under the product, like "Westgate: 4 (low at 5)", and Left before low shows the project closest to its warning.',
+      'The Stock & reorder button now ticks Low-stock level and Left before low for you.',
+      'The PDF, the printout and the spreadsheet show the same columns.',
+    ],
+  },
+  {
     version: '1.19', build: 22, date: '2026-11-24',
     title: 'Bigger photos and a better photo viewer',
     changes: [
