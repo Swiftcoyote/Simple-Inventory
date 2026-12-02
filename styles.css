@@ -365,6 +365,9 @@ button.card.row { width: 100%; text-align: left; font: inherit; color: inherit; 
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 650; }
 .daterow { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
 .daterow .input { min-width: 0; padding-left: 8px; padding-right: 8px; }
+.daterow.asof { grid-template-columns: auto 1fr auto; }
+.daterow .btn.small { padding: 8px 14px; min-height: 0; }
+.daterow .btn.small.on { border-color: var(--accent, #1f6feb); color: var(--accent, #1f6feb); }
 .more-filters { margin: 0 0 10px; }
 .more-filters summary { font-weight: 650; color: var(--accent); padding: 6px 0 10px; cursor: pointer; }
 .report-head { margin: 18px 2px 0; }
