@@ -2967,13 +2967,13 @@ export default {
   // End = stock at the end of the last day (for the places picked).
   const ALL = '__all';
   const PERIODS = [
-    ['week', 'This week'], ['lastweek', 'Last week'], ['2weeks', 'Last 2 weeks'], ['month', 'This month'],
+    ['asof', 'As of a day'], ['week', 'This week'], ['lastweek', 'Last week'], ['2weeks', 'Last 2 weeks'], ['month', 'This month'],
     ['lastmonth', 'Last month'], ['3months', 'Last 3 months'], ['whole', 'Whole project'], ['custom', 'Custom'],
   ];
   // 1.17: what's in the report. Each section has a checkbox; the big report buttons
   // (presets) tick a set of boxes and pick dates. Changing a box makes it a custom report.
   const REP_SECTIONS = [
-    ['reorder', 'Reorder list', 'Products at or below their low-stock warning, right now', 'simple'],
+    ['reorder', 'Reorder list', 'Products at or below their low-stock warning right now, or at the end of the As of day', 'simple'],
     ['totals', 'Totals', 'Total added, used and in stock', 'simple'],
     ['stock', 'Stock on hand', 'One row per product, with the columns you tick below', 'simple'],
     ['colAdded', 'Added', 'How many were added in these dates', 'simple', 'stock'],
@@ -2992,9 +2992,11 @@ export default {
     ['entries', 'Every entry', 'Each add, remove and move: what, when, who and the note', 'details'],
   ];
   const ALL_SECS = REP_SECTIONS.map(x => x[0]);
+  // 1.20 As of a day: stock on one day. These need a date range, so they're off in that mode.
+  const ASOF_OFF = ['totals', 'colAdded', 'colUsed', 'monthly', 'byProd', 'byLoc', 'byOwn', 'byWho', 'byNote', 'entries'];
   const secSet = (...keys) => Object.fromEntries(ALL_SECS.map(k => [k, keys.includes(k)]));
   const PRESETS = [
-    { key: 'stock', icon: '📦', name: 'Stock & reorder', desc: 'How many we have and what to reorder', title: 'Stock & reorder report', period: '2weeks', secs: secSet('reorder', 'totals', 'stock', 'colEnd', 'colLow', 'colLeft') },
+    { key: 'stock', icon: '📦', name: 'Stock & reorder', desc: 'How many we have and what to reorder', title: 'Stock & reorder report', period: 'asof', secs: secSet('reorder', 'totals', 'stock', 'colEnd', 'colLow', 'colLeft') },
     { key: 'monthly', icon: '📅', name: 'Monthly use', desc: 'How much was used each month', title: 'Monthly use report', period: '3months', secs: secSet('totals', 'monthly') },
     { key: 'total', icon: '🏁', name: 'Project total', desc: 'Everything used from start to end', title: 'Project total report', period: 'whole', secs: secSet('totals', 'stock', 'colAdded', 'colUsed', 'colEnd', 'monthly') },
     { key: 'detail', icon: '🔍', name: 'Detailed report', desc: 'Who added or took what, and when', title: 'Detailed report', period: null, secs: secSet(...ALL_SECS) },
@@ -3008,7 +3010,8 @@ export default {
     // 1.18: Stock on hand columns. Reports saved by 1.17 showed all three.
     if (!('colEnd' in st.secs)) st.secs.colAdded = st.secs.colUsed = st.secs.colEnd = true;
     // 1.20: Stock & reorder now also shows Low at and Left before low
-    if (!('colLow' in st.secs) && st.preset === 'stock') st.secs.colLow = st.secs.colLeft = true;
+    // and starts on As of today
+    if (!('colLow' in st.secs) && st.preset === 'stock') { st.secs.colLow = st.secs.colLeft = true; st.period = 'asof'; st.asof = ''; }
     for (const k of ALL_SECS) st.secs[k] = !!st.secs[k];
     if (st.period === '30') st.period = 'month';
     return st;
@@ -3020,6 +3023,7 @@ export default {
     const day = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
     const monday = day(t, -((t.getDay() + 6) % 7));
     switch (key) {
+      case 'asof': return [toDateInput(t), toDateInput(t)];
       case 'week': return [toDateInput(monday), toDateInput(t)];
       case 'lastweek': return [toDateInput(day(monday, -7)), toDateInput(day(monday, -1))];
       case 'lastmonth': return [toDateInput(new Date(t.getFullYear(), t.getMonth() - 1, 1, 12)), toDateInput(new Date(t.getFullYear(), t.getMonth(), 0, 12))];
@@ -3073,6 +3077,13 @@ export default {
     }
     const { from, to } = st;
     const many = !st.proj;
+    // 1.20: each product's whole stock at the end of the last day (all places), so Low and
+    // the Reorder list follow the picked day. Today or later = the stock right now.
+    const pastDay = to < toDateInput();
+    const dayStock = new Map();
+    if (pastDay) for (const m of data.movements) if (pName[m.projectId] != null && toDateInput(new Date(m.at)) <= to) dayStock.set(m.productId, (dayStock.get(m.productId) || 0) + (m.delta || 0));
+    const stockOn = (p) => pastDay ? (dayStock.get(p.id) || 0) : p.stock;
+    const lowOn = (p) => p.lowStockAt != null && stockOn(p) <= p.lowStockAt;
     const keyOf = (p) => many ? invKey(p) : p.id;
     // months in the range, as 'YYYY-MM', for Used each month
     const months = [];
@@ -3137,9 +3148,9 @@ export default {
       if (!simple.has(k)) simple.set(k, { key: k, product: p, added: 0, used: 0, end: 0, low: false, projects: [], places: new Map(), copies: 0, levels: [] });
       const o = simple.get(k);
       o.added += a.added; o.used += a.used; o.end += a.end; o.copies++;
-      if (DB.isLow(p)) o.low = true;
+      if (lowOn(p)) o.low = true;
       const lv = p.lowStockAt ?? null;
-      if (a.end || DB.isLow(p) || lv != null) o.projects.push([pName[p.projectId], a.end, DB.isLow(p), lv]);
+      if (a.end || lowOn(p) || lv != null) o.projects.push([pName[p.projectId], a.end, lowOn(p), lv]);
       if (lv != null) o.levels.push({ end: a.end, level: lv });
       for (const [hk, q] of hand.get(p.id) || []) { const l = hk.split('\u0000')[0]; if (q) o.places.set(l, (o.places.get(l) || 0) + q); }
     }
@@ -3158,9 +3169,10 @@ export default {
       return { key: k, product: p, months: mm, total: [...mm.values()].reduce((x, y) => x + y, 0) };
     }).filter(x => x.total).sort((a, b) => pnSort(a.product, b.product));
     // Reorder list: low right now (current stock), one row per project
-    const reorder = allProducts.filter(p => DB.isLow(p) && (st.prod === ALL || p.id === st.prod || invKey(p) === st.prod)).sort(pnSort);
+    const reorder = allProducts.filter(p => lowOn(p) && (st.prod === ALL || p.id === st.prod || invKey(p) === st.prod)).sort(pnSort)
+      .map(p => ({ ...p, stock: stockOn(p) }));
     return {
-      months, simple: [...simple.values()], used, reorder,
+      months, simple: [...simple.values()], used, reorder, pastDay,
       onHand: [...onHand.values()].sort((a, b) => nat(a.product.partNumber || a.product.description, b.product.partNumber || b.product.description)),
       pName, pById, products, allProducts, lists, entries: entries.reverse(), total,
       byProd: products.filter(p => byProd.has(p.id) && keep(byProd.get(p.id))).sort(pnSort).map(p => [p, byProd.get(p.id)]),
@@ -3208,8 +3220,10 @@ export default {
     if (!projects.length) return h(`<div class="empty"><b>Nothing to report yet</b>Create a project and add some stock first.</div>`);
     const st = repState;
     if (st.proj && !projects.some(p => p.id === st.proj)) st.proj = '';
-    if (st.period !== 'custom' || !st.from || !st.to) [st.from, st.to] = periodRange(st.period === 'custom' ? 'month' : st.period);
+    if (st.period === 'asof') st.from = st.to = st.asof && st.asof < toDateInput() ? st.asof : toDateInput();   // '' = follow today
+    else if (st.period !== 'custom' || !st.from || !st.to) [st.from, st.to] = periodRange(st.period === 'custom' ? 'month' : st.period);
     if (st.from > st.to) [st.from, st.to] = [st.to, st.from];
+    const asOf = st.period === 'asof';
     let r = await buildReport(st);
     // a filter whose name no longer exists in this scope goes back to All
     let reset = false;
@@ -3235,12 +3249,14 @@ export default {
     const many = !st.proj;
     const prodName = (p) => `${esc(productName(p))}${p.partNumber && p.description ? ` <span class="muted">${esc(p.description)}</span>` : ''}`;
 
-    const secs = st.secs;
+    const secs = asOf ? { ...st.secs, ...Object.fromEntries(ASOF_OFF.map(k => [k, false])) } : st.secs;
+    const dateLbl = asOf ? `Stock as of ${fmtDay(st.to)}` : `${fmtDay(st.from)} to ${fmtDay(st.to)}`;
     const preset = PRESETS.find(x => x.key === st.preset);
     const repTitle = preset ? preset.title : 'Inventory report';
     const TOP_SECS = REP_SECTIONS.filter(x => !x[4]).map(x => x[0]);   // sections, not their options
     const nOn = TOP_SECS.filter(k => secs[k]).length;
     const onNames = REP_SECTIONS.filter(x => secs[x[0]] && !x[4]).map(x => x[1]);
+    const nOff = asOf ? TOP_SECS.filter(k => st.secs[k] && ASOF_OFF.includes(k)).length : 0;
     const monName = (ym, long) => new Date(`${ym}-15T12:00:00`).toLocaleDateString([], { month: long ? 'long' : 'short', ...(r.months[0].slice(0, 4) !== r.months[r.months.length - 1].slice(0, 4) ? { year: '2-digit' } : {}) });
     const pCell = (p, sub = '') => `<td><div class="rp-pn">${esc(p.partNumber || p.description || 'Untitled')}</div>${p.partNumber && p.description ? `<div class="rp-ds">${esc(p.description)}</div>` : ''}${sub}</td>`;
     const anyData = t.entries || r.simple.length;
@@ -3249,7 +3265,7 @@ export default {
       ${r.reorder.length ? `<div class="lowbox"><table class="stbl">
         <thead><tr><th>Product</th><th class="n">In stock</th><th class="n">Warn at</th></tr></thead>
         <tbody>${r.reorder.map(p => `<tr>${pCell(p, many ? `<div class="rp-ds">${esc(r.pName[p.projectId])}</div>` : '')}<td class="n warn">${p.stock}</td><td class="n">${p.lowStockAt}</td></tr>`).join('')}</tbody></table></div>`
-        : `<div class="card banner">Nothing is running low right now.</div>`}`;
+        : `<div class="card banner">Nothing ${r.pastDay ? `was running low at the end of ${esc(fmtDay(st.to))}` : 'is running low right now'}.</div>`}`;
     const totalsHtml = () => `<h2 class="section">Totals</h2>
       <div class="big3 ${showStock ? '' : 'two'}">
         <div><b class="${t.added ? 'in-txt' : ''}">${plusN(t.added)}</b><span>Added</span></div>
@@ -3337,18 +3353,24 @@ export default {
           </select></label>
         <div class="field"><span>Dates</span>
           <div class="chips periods">${PERIODS.map(([k, l]) => `<button type="button" class="chip ${st.period === k ? 'on' : ''}" data-p="${k}">${l}</button>`).join('')}</div>
-          <div class="daterow">
+          ${asOf ? `<div class="daterow asof">
+            <span class="muted">As of</span>
+            <input class="input" type="date" name="day" value="${st.to}" max="${toDateInput()}" aria-label="As of">
+            <button type="button" class="btn small ${st.to === toDateInput() ? 'on' : ''}" data-a="today">Today</button>
+          </div>
+          <p class="hint" style="margin:8px 0 0">Shows what you have at the end of this day. Pick a date range to see added and used.</p>` : `<div class="daterow">
             <input class="input" type="date" name="from" value="${st.from}" max="${toDateInput()}" aria-label="From">
             <span class="muted">to</span>
             <input class="input" type="date" name="to" value="${st.to}" max="${toDateInput()}" aria-label="To">
-          </div>
+          </div>`}
         </div>
         <details class="more-filters secs-box" ${st.secsOpen ? 'open' : ''}>
           <summary>What's in the report (${nOn} of ${TOP_SECS.length})</summary>
           <div class="secs-now">${onNames.length ? esc(onNames.join(' · ')) : 'Nothing ticked yet'}</div>
+          ${asOf ? `<p class="hint" style="margin:6px 0 0">The greyed-out boxes need a date range, so they're left out of an As of a day report.${nOff ? ` ${nOff === 1 ? 'One ticked box is' : `${nOff} ticked boxes are`} left out.` : ''}</p>` : ''}
           ${['simple', 'details'].map(g => `<div class="secs-h">${g === 'simple' ? 'Simple' : 'Details'}</div>
             ${REP_SECTIONS.filter(x => x[3] === g).map(([k, l, d, , parent]) => `<label class="ck ${parent ? 'sub' : ''}">
-              <input type="checkbox" name="sec-${k}" ${secs[k] ? 'checked' : ''} ${parent && !secs[parent] ? 'disabled' : ''}>
+              <input type="checkbox" name="sec-${k}" ${st.secs[k] ? 'checked' : ''} ${(parent && !st.secs[parent]) || (asOf && ASOF_OFF.includes(k)) ? 'disabled' : ''}>
               <div><div class="l">${esc(l)}</div>${d ? `<div class="d">${esc(d)}</div>` : ''}</div></label>`).join('')}`).join('')}
         </details>
         <details class="more-filters" ${filterBits.length ? 'open' : ''}>
@@ -3377,7 +3399,7 @@ export default {
 
       <div class="report-head">
         <div class="rh-title">${esc(repTitle)}</div>
-        <div class="rh-sub">${esc(projLabel)} · ${esc(fmtDay(st.from))} to ${esc(fmtDay(st.to))}${filterBits.length ? ` · ${esc(filterBits.join(' · '))}` : ''}</div>
+        <div class="rh-sub">${esc(projLabel)} · ${esc(dateLbl)}${filterBits.length ? ` · ${esc(filterBits.join(' · '))}` : ''}</div>
         <div class="rh-sub print-only">Made ${esc(fmtStamp(new Date().toISOString()))} with Simple Inventory</div>
       </div>
 
@@ -3396,7 +3418,7 @@ export default {
     frag.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
       const x = PRESETS.find(y => y.key === b.dataset.preset);
       st.preset = x.key; st.secs = { ...x.secs };
-      if (x.period) { st.period = x.period; [st.from, st.to] = periodRange(x.period); }
+      if (x.period) { st.period = x.period; st.asof = ''; [st.from, st.to] = periodRange(x.period); }
       redo();
     });
     const sb = f.querySelector('.secs-box');
@@ -3412,10 +3434,14 @@ export default {
     f.elements.proj.onchange = () => { st.proj = f.elements.proj.value; st.prod = ALL; redo(); };
     frag.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
       st.period = b.dataset.p;
-      if (st.period !== 'custom') [st.from, st.to] = periodRange(st.period);
+      if (st.period === 'asof') st.asof = '';
+      else if (st.period !== 'custom') [st.from, st.to] = periodRange(st.period);
       redo();
     });
-    for (const k of ['from', 'to']) f.elements[k].onchange = () => {
+    if (asOf) {
+      f.elements.day.onchange = () => { const v = f.elements.day.value; if (!v) return; st.asof = v >= toDateInput() ? '' : v; redo(); };
+      f.querySelector('[data-a=today]').onclick = () => { st.asof = ''; redo(); };
+    } else for (const k of ['from', 'to']) f.elements[k].onchange = () => {
       if (!f.elements[k].value) return;
       st[k] = f.elements[k].value; st.period = 'custom'; redo();
     };
@@ -3432,11 +3458,11 @@ export default {
     frag.querySelector('[data-a=close-preview]').onclick = () => { setPreview(false); window.scrollTo(0, 0); };
     frag.querySelector('[data-a=csv]').onclick = () => {
       if (!nOn) return toast("Tick at least one box under What's in the report first.");
-      const tag = `${st.proj ? slug(r.pName[st.proj]) : 'all-projects'}-${st.from}-to-${st.to}`;
-      const files = reportCsvFiles(r, st, tag, projLabel, filterBits, repTitle);
+      const tag = `${st.proj ? slug(r.pName[st.proj]) : 'all-projects'}-${asOf ? `as-of-${st.to}` : `${st.from}-to-${st.to}`}`;
+      const files = reportCsvFiles(r, { ...st, secs }, tag, projLabel, filterBits, repTitle, dateLbl);
       fileReadySheet(files, {
         title: 'Report ready',
-        desc: `${esc(projLabel)}, ${esc(fmtDay(st.from))} to ${esc(fmtDay(st.to))}. ${files.length > 1 ? 'Two files: the report and every entry.' : 'One file with the sections you ticked.'} They open in Excel, Google Sheets or Numbers.`,
+        desc: `${esc(projLabel)}, ${esc(dateLbl)}. ${files.length > 1 ? 'Two files: the report and every entry.' : 'One file with the sections you ticked.'} They open in Excel, Google Sheets or Numbers.`,
         onSent: (how) => toast(how === 'saved' ? 'Saved to Downloads' : 'Shared'),
       });
     };
@@ -3444,13 +3470,13 @@ export default {
   }
 
   /** 1.17: the spreadsheet has the same sections as the report on screen, in the same order. */
-  function reportCsvFiles(r, st, tag, projLabel, filterBits, repTitle) {
+  function reportCsvFiles(r, st, tag, projLabel, filterBits, repTitle, dateLbl = `${st.from} to ${st.to}`) {
     const secs = st.secs, many = !st.proj, showStock = st.who === ALL;
     const pn = (p) => p.partNumber || '', ds = (p) => p.description || '';
-    const sum = [[repTitle, projLabel, `${st.from} to ${st.to}`, ...filterBits]];
+    const sum = [[repTitle, projLabel, dateLbl, ...filterBits]];
     const anyData = r.total.entries || r.simple.length;
     if (secs.reorder) {
-      sum.push([], ['Reorder list (low right now)'], ['Part number', 'Description', ...(many ? ['Project'] : []), 'In stock', 'Warn at']);
+      sum.push([], [r.pastDay ? `Reorder list (low at the end of ${st.to})` : 'Reorder list (low right now)'], ['Part number', 'Description', ...(many ? ['Project'] : []), 'In stock', 'Warn at']);
       for (const p of r.reorder) sum.push([pn(p), ds(p), ...(many ? [r.pName[p.projectId]] : []), p.stock, p.lowStockAt]);
     }
     if (anyData && secs.totals) {
@@ -3704,7 +3730,7 @@ export default {
       ['Storage location photos', 'Tap <b>Lists</b> › <b>Storage Locations</b> and tap a location. Tap <b>+ Add photo</b>, take a photo or choose one from your library, then give it a name, like Door or Shelves. Add as many as you like. Tap a photo to see it full size, swipe to see the next one, pinch or double-tap to zoom, and use <b>Rename</b> or <b>Delete</b> at the bottom.'],
       ['Project product owners', 'When you create a project, tap the product owners who own the material on it (or type a new one). They show first when you add stock in that project, and if there is only one it is filled in for you. To change them, open the project and tap <b>⋮</b> › <b>Product owners for this project</b>.'],
       ['Team members', 'Add, Remove, Move and Correct stock count ask which <b>Team Member</b> is doing it. Pick a name, or choose <b>+ New team member…</b> to type one. The last name you picked is filled in next time. To rename or remove names, tap <b>Lists</b> (bottom of the screen) › <b>Team Members</b>. Renaming changes the name on every entry. Entries from before version 1.6 show Team Member as <b>Not set</b>; tap one in History and <b>Edit</b> it to fill it in.'],
-      ['Reports', 'Tap the <b>Reports</b> tab at the bottom of the screen, or open a project and tap <b>⋮</b> › <b>Reports</b>. Tap one of the big buttons: <b>Stock &amp; reorder</b> (what to reorder, how many you have, and the totals), <b>Monthly use</b> (how much of each product was used each month), <b>Project total</b> (the whole project, from its first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when). Then pick a project or All projects and the dates. To choose exactly what is in the report, tap <b>What\'s in the report</b> and tick or untick each section: Reorder list, Totals, Stock on hand (tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b> to pick its columns, <b>Closest to low first</b> to put the products nearest their warning at the top, and <b>Show storage locations</b> to see where each product is kept), Used each month, and the details: By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers your choice. Tap <b>Filters</b> to look at one storage location, product owner, team member or product. Tap <b>Preview report</b> to see it exactly as the PDF will look, then <b>Print / save PDF</b> or <b>Close</b>. Tap <b>Print / save PDF</b> to print it or save it as a PDF to email (on iPhone, tap the Share button on the print screen), or <b>Share spreadsheet</b> for a CSV file with the same sections.'],
+      ['Reports', 'Tap the <b>Reports</b> tab at the bottom of the screen, or open a project and tap <b>⋮</b> › <b>Reports</b>. Tap one of the big buttons: <b>Stock &amp; reorder</b> (what to reorder, how many you have, and the totals), <b>Monthly use</b> (how much of each product was used each month), <b>Project total</b> (the whole project, from its first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when). Then pick a project or All projects and the dates. Tap <b>As of a day</b> to see the stock you had at the end of one day (tap <b>Today</b> for right now); added and used need a date range, so those boxes are greyed out in that mode. To choose exactly what is in the report, tap <b>What\'s in the report</b> and tick or untick each section: Reorder list, Totals, Stock on hand (tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b> to pick its columns, <b>Closest to low first</b> to put the products nearest their warning at the top, and <b>Show storage locations</b> to see where each product is kept), Used each month, and the details: By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers your choice. Tap <b>Filters</b> to look at one storage location, product owner, team member or product. Tap <b>Preview report</b> to see it exactly as the PDF will look, then <b>Print / save PDF</b> or <b>Close</b>. Tap <b>Print / save PDF</b> to print it or save it as a PDF to email (on iPhone, tap the Share button on the print screen), or <b>Share spreadsheet</b> for a CSV file with the same sections.'],
       ['Moving stock', 'To move stock between storage locations or product owners (for example from Bin A to the truck), open the product and tap <b>⇄ Move</b>. Pick where it comes from, where it goes, and how many. The total stays the same and History shows one "Moved" entry.'],
       ['Low-stock warning', 'Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>). Enter a number: when the stock is at or below it, the product shows a red <b>Low</b> tag, the project shows how many products are low, and <b>Low stock only</b> lists just those. Leave it empty to turn the warning off. On the <b>Inventory</b> tab product page you can set it for each project at once. You can also set it when adding a product, when adding stock, or with <b>⋮</b> › <b>Edit product and photos</b>.'],
       ['History', "Open a product to see every change, newest first: the date, whether it was added, removed or moved, the quantity, the storage location and product owner, the team member, the total before → after, and the note."],
