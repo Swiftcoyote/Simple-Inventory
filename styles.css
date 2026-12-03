@@ -763,3 +763,14 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .gtext .t { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gtext .s { color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .list .thumb { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+
+/* Settings › Share this app (1.22) */
+.share-card { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.share-card .s { color: var(--muted); font-size: 14px; margin: 0; }
+.share-link { display: flex; align-items: center; gap: 10px; }
+.share-url { flex: 1; min-width: 0; font-weight: 600; word-break: break-all; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line, rgba(127,127,127,.25)); user-select: all; -webkit-user-select: all; }
+.share-btns { display: flex; gap: 10px; }
+.share-btns .btn { flex: 1; }
+.qr-box { display: flex; justify-content: center; margin: 4px 0 8px; }
+.qr-box .qr { width: min(72vw, 280px); height: auto; border-radius: 12px; }
+.qr-url { text-align: center; word-break: break-all; }

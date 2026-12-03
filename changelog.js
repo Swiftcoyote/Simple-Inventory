@@ -4,6 +4,18 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.22', build: 25, date: '2026-12-03',
+    title: 'Share the app with others',
+    changes: [
+      'New Share this app section at the top of Settings, with the app\'s link written out.',
+      'Tap Copy to copy the link, then paste it in a text, an email or anywhere else.',
+      'Tap Share… to send the link straight from your phone\'s share menu.',
+      'Tap Show QR code when someone is next to you: they point their phone\'s camera at it to open the app. It works without the internet.',
+      'Each person gets their own separate copy. Nothing you add shows up on their phone, and nothing is synced.',
+      'There\'s a tip on installing it (Add to Home screen or Install app), and a new Help entry, Sharing the app with someone.',
+    ],
+  },
+  {
     version: '1.21', build: 24, date: '2026-12-02',
     title: 'Report files have the date in their name',
     changes: [
