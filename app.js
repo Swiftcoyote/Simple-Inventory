@@ -6,6 +6,8 @@
   const APP_VERSION = RELEASES[0]?.version || '?';
   const APP_BUILD = RELEASES[0]?.build || 0;
   const COMMITS_URL = 'https://github.com/Swiftcoyote/Simple-Inventory/commits/main';
+  /** The live app, for Settings › Share this app (1.22). */
+  const APP_URL = 'https://swiftcoyote.github.io/Simple-Inventory/';
 
   const $view = document.getElementById('view');
   const $title = document.getElementById('title');
@@ -3561,6 +3563,13 @@ export default {
     const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(0.1, b / 1e6).toFixed(1)} MB`;
     const frag = h(`<div>
       <p class="desc">Storage locations, product owners and team members are on the <b>Lists</b> tab.</p>
+      <h2 class="section">Share this app</h2>
+      <div class="card share-card">
+        <div class="share-link"><div class="share-url">${esc(APP_URL.replace(/^https:\/\//, '').replace(/\/$/, ''))}</div><button class="btn" data-a="copy-link">Copy</button></div>
+        <div class="share-btns">${navigator.share ? '<button class="btn primary" data-a="share-link">Share…</button>' : ''}<button class="btn" data-a="qr">Show QR code</button></div>
+        <p class="s">Each person gets their own separate copy. Nothing is shared or synced between phones.</p>
+        <p class="s">To install: open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app.</p>
+      </div>
       <h2 class="section">Backup and export</h2>
       <div class="list">
         <button class="card row" data-a="backup">
@@ -3632,6 +3641,10 @@ export default {
         <a class="btn primary" href="${COMMITS_URL}" target="_blank" rel="noopener">View all changes on GitHub</a>
       </div>
     </div>`);
+    frag.querySelector('[data-a=copy-link]').onclick = copyAppLink;
+    const sh = frag.querySelector('[data-a=share-link]');
+    if (sh) sh.onclick = shareAppLink;
+    frag.querySelector('[data-a=qr]').onclick = qrSheet;
     frag.querySelector('[data-a=backup]').onclick = backupNow;
     frag.querySelector('[data-a=restore]').onclick = restorePick;
     frag.querySelector('[data-a=csv]').onclick = () => exportSheet();
@@ -3643,6 +3656,40 @@ export default {
       toast(e.target.checked ? 'Backup reminder on' : 'Backup reminder off');
     };
     return frag;
+  }
+
+  // ---------- share this app (1.22) ----------
+  async function copyAppLink() {
+    try { await navigator.clipboard.writeText(APP_URL); toast('Link copied'); }
+    catch {
+      sheet(`<h3>App link</h3><p class="desc">Press and hold the link to copy it.</p><input class="input" readonly value="${esc(APP_URL)}">
+        <div class="actions"><button class="btn primary" data-a="ok">Done</button></div>`, (el, close) => { el.querySelector('input').select(); el.querySelector('[data-a=ok]').onclick = close; });
+    }
+  }
+  async function shareAppLink() {
+    try {
+      await navigator.share({ title: 'Simple Inventory', text: 'Simple Inventory, a free inventory app for your phone. Open the link, then tap Add to Home screen (or Install app).', url: APP_URL });
+    } catch (e) { if (e.name !== 'AbortError') copyAppLink(); }
+  }
+  /** A QR code of the app link, made on the phone with the bundled ZXing (no internet). */
+  async function qrSvg(text) {
+    await loadScript('vendor/zxing.min.js');
+    const Z = window.ZXing;
+    const m = new Z.QRCodeWriter().encode(text, Z.BarcodeFormat.QR_CODE, 0, 0, new Map([[Z.EncodeHintType.MARGIN, 4]]));
+    const n = m.getWidth();
+    let d = '';
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (m.get(x, y)) d += `M${x} ${y}h1v1h-1z`;
+    return `<svg class="qr" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges" role="img" aria-label="QR code for the app link"><rect width="${n}" height="${n}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+  }
+  async function qrSheet() {
+    let svg;
+    try { svg = await qrSvg(APP_URL); }
+    catch { toast("Couldn't make the QR code. Try again with internet the first time."); return; }
+    sheet(`<h3>Scan to get the app</h3>
+      <p class="desc">Have the other person point their phone's camera at this code, then tap the link that pops up.</p>
+      <div class="qr-box">${svg}</div>
+      <p class="desc qr-url">${esc(APP_URL.replace(/^https:\/\//, ''))}</p>
+      <div class="actions"><button class="btn primary" data-a="ok">Done</button></div>`, (el, close) => { el.querySelector('[data-a=ok]').onclick = close; });
   }
 
   /** Settings › Online barcode lookup (1.16): on/off, a test, and (optional) the user's
@@ -3748,6 +3795,7 @@ export default {
       ['“Not set”', 'Stock recorded before version 1.3 has no storage location or product owner, so it shows as <b>Not set</b>. To sort it out, use <b>⇄ Move</b> to move it to the right storage location and product owner, or tap an old History entry and <b>Edit</b> it.'],
       ['Bigger photos in lists', 'Above a product list (on the <b>Inventory</b> tab or inside a project), tap the switch on the right: the first button is <b>List</b> (small photos), the middle one is <b>Big photos</b> and the last one is <b>Grid</b> (2 big photo cards per row, with the count on the photo). The app remembers your choice.'],
       ['Searching', 'Inside a project, type in the search box to find products by part number or description.'],
+      ['Sharing the app with someone', 'Tap <b>Settings</b> (bottom of the screen) and look under <b>Share this app</b>. Tap <b>Copy</b> to copy the link and paste it anywhere, or tap <b>Share…</b> to send it by text, email or another app. If the person is next to you, tap <b>Show QR code</b> and have them point their phone\'s camera at it. They open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app. Each person gets their own separate copy: nothing you add shows up on their phone, and nothing is synced.'],
       ['Updates', "The app checks for updates whenever you open it. When one arrives, it refreshes once by itself and shows <b>What's New</b>. Your data is not affected. You can see the version and build here in Settings."],
       ['Backing up', 'Your inventory is stored only on this phone, so make a backup now and then. Tap <b>Settings</b> (bottom of the screen) › <b>Back up now</b>. When the backup is ready, tap <b>Share or save…</b> and pick where it goes, for example Google Drive, Files, or an email to yourself. Or tap <b>Save to phone</b> to put it in Downloads. The file holds every project, product, photo, storage location, product owner, team member and History entry. Settings shows when you last backed up, and the Projects screen reminds you after 7 days (turn this off with <b>Backup reminder</b>).'],
       ['Restoring a backup', 'Tap <b>Settings</b> (bottom of the screen) › <b>Restore from backup</b> and pick the backup file. The app shows what is in it before anything changes. Tap <b>Replace</b> to swap everything on this phone for the backup. A safety copy of what was there is kept: if you restored the wrong file, tap <b>Undo last restore</b> in Settings.'],
