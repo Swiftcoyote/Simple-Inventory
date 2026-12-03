@@ -331,7 +331,8 @@ button.card.row { width: 100%; text-align: left; font: inherit; color: inherit; 
 .switch:checked::after { transform: translateX(20px); }
 .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .file-list { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0 0 14px; font-size: 14px; }
-.file-name { font-weight: 650; word-break: break-all; }
+.file-name { font-weight: 650; overflow-wrap: anywhere; }
+.file-name + .file-name { margin-top: 6px; }
 .warn-box { background: var(--out-bg); color: var(--text); border-radius: 12px; padding: 10px 12px; white-space: normal; }
 .radio { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); font-size: 15px; cursor: pointer; }
 .radio:first-of-type { border-top: 0; padding-top: 2px; }
