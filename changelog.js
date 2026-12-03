@@ -4,6 +4,17 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.21', build: 24, date: '2026-12-02',
+    title: 'Report files have the date in their name',
+    changes: [
+      'Saved and shared reports now have a plain name with the date: the report, the project, then the day, like "Stock & reorder - Westgate - 2026-12-02".',
+      'This works for the PDF (Print / save PDF) and for Share spreadsheet. A report with every entry also sends a second spreadsheet whose name ends with the word entries.',
+      'The date is the day you save the report. If you picked a past day with As of a day, that day is used instead, since it\'s the day the numbers are for.',
+      'With All projects picked, the name says "All projects". A report you set up yourself is called "Inventory report".',
+      'The date is written year-month-day, so your saved reports line up in date order.',
+    ],
+  },
+  {
     version: '1.20', build: 23, date: '2026-12-02',
     title: 'Low-stock levels in reports',
     changes: [

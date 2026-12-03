@@ -3448,7 +3448,12 @@ export default {
     for (const k of ['loc', 'own', 'who', 'prod']) f.elements[k].onchange = () => { st[k] = f.elements[k].value; redo(); };
     const clr = f.querySelector('[data-a=clear]');
     if (clr) clr.onclick = () => { st.loc = st.own = st.who = st.prod = ALL; redo(); };
+    // 1.21: saved files are named "Report - Project - date". The date is the day it's
+    // saved, or the picked day for As of a day. A PDF takes its name from the page title,
+    // so the title is set just before printing (the next screen sets it back).
+    const fileBase = reportFileName(preset ? preset.name : repTitle, projLabel, asOf ? st.to : toDateInput());
     const printNow = () => {
+      document.title = fileBase;
       try { window.print(); } catch { toast("This phone can't print from here. Try Share spreadsheet."); }
     };
     frag.querySelectorAll('[data-a=pdf]').forEach(b => b.onclick = printNow);
@@ -3458,8 +3463,7 @@ export default {
     frag.querySelector('[data-a=close-preview]').onclick = () => { setPreview(false); window.scrollTo(0, 0); };
     frag.querySelector('[data-a=csv]').onclick = () => {
       if (!nOn) return toast("Tick at least one box under What's in the report first.");
-      const tag = `${st.proj ? slug(r.pName[st.proj]) : 'all-projects'}-${asOf ? `as-of-${st.to}` : `${st.from}-to-${st.to}`}`;
-      const files = reportCsvFiles(r, { ...st, secs }, tag, projLabel, filterBits, repTitle, dateLbl);
+      const files = reportCsvFiles(r, { ...st, secs }, fileBase, projLabel, filterBits, repTitle, dateLbl);
       fileReadySheet(files, {
         title: 'Report ready',
         desc: `${esc(projLabel)}, ${esc(dateLbl)}. ${files.length > 1 ? 'Two files: the report and every entry.' : 'One file with the sections you ticked.'} They open in Excel, Google Sheets or Numbers.`,
@@ -3469,8 +3473,13 @@ export default {
     return frag;
   }
 
+  /** 1.21: "Stock & reorder - Westgate - 2026-12-02", with characters phones can't use in a file name taken out. */
+  function reportFileName(...parts) {
+    return parts.map(x => String(x || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean).join(' - ') || 'Inventory report';
+  }
+
   /** 1.17: the spreadsheet has the same sections as the report on screen, in the same order. */
-  function reportCsvFiles(r, st, tag, projLabel, filterBits, repTitle, dateLbl = `${st.from} to ${st.to}`) {
+  function reportCsvFiles(r, st, base, projLabel, filterBits, repTitle, dateLbl = `${st.from} to ${st.to}`) {
     const secs = st.secs, many = !st.proj, showStock = st.who === ALL;
     const pn = (p) => p.partNumber || '', ds = (p) => p.description || '';
     const sum = [[repTitle, projLabel, dateLbl, ...filterBits]];
@@ -3505,7 +3514,7 @@ export default {
     group(secs.byOwn, 'By product owner', r.byOwn.map(([n, a]) => row(orName(n), '', a)));
     group(secs.byWho, 'By team member', r.byWho.map(([n, a]) => row(orName(n), '', a, false)));
     group(secs.byNote, 'By note', r.byNote.map(([n, a]) => row(n, '', a, false)));
-    const files = [csvFile(`inventory-report-${tag}.csv`, sum)];
+    const files = [csvFile(`${base}.csv`, sum)];
     if (secs.entries) {
       const ent = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to storage location', 'Moved to product owner', 'Team Member', 'Note', 'Edited']];
       for (const m of r.entries.slice().reverse()) {
@@ -3514,7 +3523,7 @@ export default {
           mv ? m.qty : m.delta, orName(m.location), orName(m.owner), mv ? orName(m.toLocation) : '', mv ? orName(m.toOwner) : '',
           orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
       }
-      files.push(csvFile(`inventory-report-entries-${tag}.csv`, ent));
+      files.push(csvFile(`${base} - entries.csv`, ent));
     }
     return files;
   }
