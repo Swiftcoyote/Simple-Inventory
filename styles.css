@@ -682,12 +682,22 @@ button.photo-pick { font: inherit; cursor: pointer; padding: 0; }
 .bc-note .actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .bc-note .actions .btn svg { width: 18px; height: 18px; }
 .bc-note .link-btn { margin-top: 8px; }
-.spin.dark { display: inline-block; vertical-align: -3px; margin-right: 6px; border-color: color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--accent); }
-.lookup-set .actions { margin: 4px 0 12px; }
-.lookup-set .test-out { margin-top: 4px; }
-.steps { padding-left: 22px; margin: 0 0 12px; display: grid; gap: 12px; line-height: 1.45; }
-.steps b { color: var(--text); }
-.code-box { width: 100%; min-height: 260px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+/* 1.23: Scan it first, at the top of Add inventory */
+form .field, .bc-note, .dup-note { scroll-margin-top: 76px; }
+.id-step { padding: 14px; margin-bottom: 14px; }
+.id-t { font-weight: 700; font-size: 16px; margin-bottom: 10px; }
+.id-step .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; }
+.id-step .btn svg { width: 20px; height: 20px; flex: none; }
+.id-scan { min-height: 56px; font-size: 18px; }
+.id-scan svg { width: 24px !important; height: 24px !important; }
+.id-more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 8px; }
+.id-more .btn { font-size: 15px; padding-left: 8px; padding-right: 8px; }
+.id-step .hint { display: block; line-height: 1.35; }
+/* 1.23: Add stock › Scan its barcode */
+.bc-link { margin: -4px 0 12px; }
+.bc-link .link-btn { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.bc-link .link-btn svg { width: 18px; height: 18px; }
+.bc-link .hint { display: block; margin-top: 2px; }
 .link-btn.danger-txt { color: var(--out); }
 
 /* ---------- 1.17: simpler reports (big report buttons, section checkboxes, simple tables) ---------- */

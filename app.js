@@ -26,6 +26,8 @@
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
     set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
   };
+  // 1.23: the online barcode lookup was removed; forget its old settings.
+  try { localStorage.removeItem('lookupOn'); localStorage.removeItem('lookupRelay'); } catch {}
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content; };
 
@@ -66,6 +68,7 @@
     chart: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 20V11M12 20V5M19 20v-6"/></svg>',
     barcode: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>',
     text: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3M8 9V8h8v1M12 8v8M10 16h4"/></svg>',
+    pencil: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
     torch: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M13 2L5 14h6l-1 8 8-12h-6z"/></svg>',
     box: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg>',
   };
@@ -314,6 +317,8 @@
     return new Promise((resolve) => {
       sheet(`<h3>${title}</h3>
         <p class="desc" style="margin-top:-8px">${esc(productName(product))}</p>
+        ${!entry && !isOut && product.id && !product.barcode ? `<div class="bc-link"><button type="button" class="link-btn" data-a="linkbc">${ICON.barcode}Scan its barcode</button>
+          <small class="hint">so next time, scanning it finds this product</small></div>` : ''}
         <form class="move-form">
           ${projChoiceHtml(choices, product)}
           ${dateHtml(startDate, today)}
@@ -367,6 +372,16 @@
           if (f.elements.lowStockAt) f.elements.lowStockAt.oninput = draw;
           wireProjChoice(f, choices, close, resolve, (p, o) => movementSheet(p, dir, null, o));
           draw();
+          const linkBtn = el.querySelector('[data-a=linkbc]');
+          if (linkBtn) linkBtn.onclick = () => scanCode(async (v) => {
+            const box = linkBtn.parentElement;
+            if (!isStoreBarcode(v)) { toast(`${v} isn't a store barcode (UPC or EAN), so nothing was linked`); return; }
+            const r = await linkBarcode(product, v);
+            if (r.taken) { toast(`That barcode is already linked to ${r.taken}`); return; }
+            product.barcode = v;
+            box.innerHTML = `<div class="bc-line"><span class="bc-code">${ICON.barcode}${esc(v)}</span><span class="grow">Barcode linked. Next time, scanning it finds this product.</span></div>`;
+            navigator.vibrate?.(30);
+          }, { title: 'Scan its barcode', mode: 'code' });
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(null); };
           f.onsubmit = (e) => {
             e.preventDefault();
@@ -721,76 +736,22 @@
     document.head.append(s);
   });
   let scanPrefill = null;   // { pn } or { barcode } from Scan to find, for the next Add inventory form
+  let pendingAdd = null;    // 1.23: product id whose Add stock sheet opens when its page shows
   /** A store barcode (UPC-A/E, EAN-8/13, GTIN-14): only digits. It is not the model number,
    *  so it is linked to a product instead of being typed into Model / part number (1.16). */
   const isStoreBarcode = (v) => /^(\d{8}|\d{12,14})$/.test(String(v).trim());
   const sameBarcode = (a, b) => !!a && !!b && a.replace(/^0+/, '') === b.replace(/^0+/, '');   // UPC-A 0… = EAN-13
-  const LOOKUP_SITES = (code) => [
-    { label: 'UPCitemdb', url: `https://www.upcitemdb.com/upc/${encodeURIComponent(code)}` },
-    { label: 'Google', url: `https://www.google.com/search?q=${encodeURIComponent(code)}` },
-  ];
-  /** The relay the user puts on their free Cloudflare account (Settings › Barcode lookup).
-   *  UPCitemdb doesn't let other websites ask it directly (CORS), so the relay asks for the
-   *  app. It only passes the barcode number through and only answers this app's address. */
-  const RELAY_CODE = `// Simple Inventory barcode lookup relay. Passes a barcode number to UPCitemdb's
-// free lookup and returns the answer to the Simple Inventory app. Nothing is stored.
-export default {
-  async fetch(req) {
-    const cors = {
-      'Access-Control-Allow-Origin': '${location.origin}',
-      'Access-Control-Allow-Methods': 'GET',
-      'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
-    };
-    if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
-    const upc = new URL(req.url).searchParams.get('upc') || '';
-    if (!/^\\d{8,14}$/.test(upc)) return new Response('{"items":[]}', { status: 400, headers: cors });
-    const r = await fetch('https://api.upcitemdb.com/prod/trial/lookup?upc=' + upc, { headers: { Accept: 'application/json' } });
-    return new Response(await r.text(), { status: r.status, headers: cors });
-  },
-};
-`;
-  /** Online barcode lookup (1.16). UPCitemdb's free lookup doesn't let other websites ask
-   *  it directly (CORS), so the request goes through a relay: by default a public free CORS
-   *  relay (no setup; tried in order), or the user's own relay (Settings). Only the barcode
-   *  number is sent. Returns { model, title, brand }, null (not found) or undefined (off /
-   *  no signal); throws { status: 429 } when the daily limit is used up. */
-  const PUBLIC_RELAYS = [
-    (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
-    (u) => `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`,
-  ];
-  const lookupPrefs = {
-    on: () => ls.get('lookupOn') !== 'off',
-    own: () => (ls.get('lookupRelay') || '').trim(),
-  };
-  async function lookupVia(url) {
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000);
-    try {
-      const res = await fetch(url, { signal: ctl.signal, cache: 'no-store', credentials: 'omit' });
-      const text = await res.text();
-      let data = null;
-      try { data = JSON.parse(text); } catch {}
-      // UPCitemdb answers TOO_FAST / EXCEED_LIMIT when its free daily limit is used up.
-      if (res.status === 429 || /EXCEED_LIMIT|TOO_FAST/.test(data?.code || '')) throw Object.assign(new Error('limit'), { status: 429 });
-      if (!data || (!res.ok && !data.items)) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
-      const it = data.items?.[0];
-      if (!it) return null;
-      const model = String(it.model || it.mpn || '').trim();
-      const title = String(it.title || '').trim(), brand = String(it.brand || '').trim();
-      return (model || title) ? { model, title, brand } : null;
-    } finally { clearTimeout(t); }
-  }
-  async function lookupOnline(code, { force = false } = {}) {
-    if ((!force && !lookupPrefs.on()) || navigator.onLine === false) return undefined;
-    const own = lookupPrefs.own();
-    if (own) return lookupVia(`${own.replace(/\/+$/, '')}/?upc=${encodeURIComponent(code)}`);
-    const target = `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`;
-    let last;
-    for (const relay of PUBLIC_RELAYS) {
-      try { return await lookupVia(relay(target)); }
-      catch (e) { last = e; if (e.status === 429) break; }   // limit is UPCitemdb's, not the relay's
-    }
-    throw last;
+  /** 1.23: link a scanned barcode to a product you already have, and to its copies in other
+   *  projects (same part number). Returns { taken: name } if another product already has it. */
+  async function linkBarcode(product, code) {
+    const { items } = await inventoryItems();
+    const key = invKey(product);
+    const rows = items.flatMap(i => i.rows);
+    const other = rows.find(r => sameBarcode(r.product.barcode, code) && invKey(r.product) !== key);
+    if (other) return { taken: `${productName(other.product)} in ${other.project.name}` };
+    const mine = (items.find(i => i.key === key)?.rows.map(r => r.product) || [product]).filter(p => p.id && !p.barcode);
+    for (const p of mine) await DB.saveProduct({ id: p.id, partNumber: p.partNumber, description: p.description, barcode: code });
+    return { taken: null, n: mine.length };
   }
   let nativeDetector;   // undefined: not checked yet · null: not available on this phone
   async function getNativeDetector() {
@@ -1068,7 +1029,7 @@ export default {
         : `<div class="scan-q">No text found. Get closer, hold steady, and use ⚡ in the dark.</div><button class="btn" data-a="again">Retake</button>`);
     };
 
-    $sheetRoot.replaceChildren(el);
+    $sheetRoot.append(el);   // on top of an open sheet (Add stock › Scan its barcode), which stays
     setMode(mode);
     start();
   }
@@ -1180,7 +1141,7 @@ export default {
       if (!bcNew || hit.length) { searchTerm = s.value = v; lowOnly = false; drawList(); }
       if (!hit.length) menuSheet(bcNew ? `Barcode ${v} isn't in this project` : `${v} isn't in this project`, [
         { label: bcNew ? 'Add inventory with this barcode' : `Add inventory with ${v}`, run: () => { scanPrefill = bcNew ? { barcode: v } : { pn: v }; go(`#/p/${id}/new`); } },
-      ], bcNew ? 'Already have this product? Open it, tap ⋮ › Edit product and photos › Scan, and scan this barcode to link it.' : '');
+      ], bcNew ? 'Already have this product? Open it, tap + Add, then Scan its barcode. It will be linked from then on.' : '');
     }, { title: 'Scan to find' });
     const lo = frag.getElementById('lowOnly');
     if (lo) lo.onclick = () => { lowOnly = !lowOnly; lo.classList.toggle('on', lowOnly); lo.setAttribute('aria-pressed', lowOnly); drawList(); };
@@ -1226,6 +1187,15 @@ export default {
           ${project ? '' : '<option value="" disabled selected>Choose project…</option>'}
           ${projects.map(p => `<option value="${esc(p.id)}" ${p.id === projectId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
         </select></label>` : ''}
+      ${existing ? '' : `<div class="card id-step" id="idStep">
+        <div class="id-t">Scan it first</div>
+        <button type="button" class="btn primary id-scan" data-a="scan">${ICON.barcode}Scan barcode</button>
+        <div class="id-more">
+          <button type="button" class="btn" data-a="read">${ICON.text}Read model number</button>
+          <button type="button" class="btn" data-a="type">${ICON.pencil}Type it in</button>
+        </div>
+        <small class="hint">A barcode the app knows fills everything in. A new one is saved with this product, so next time it does. No barcode? Read the model number off the label, or type it in.</small>
+      </div>`}
       <button type="button" class="photo-pick" id="pick">
         <div>${ICON.camera}<div>Tap to take a photo</div></div>
       </button>
@@ -1317,6 +1287,12 @@ export default {
 
     // Same part number already in inventory (1.12): in this project, point to it instead of
     // making a second copy; in other projects, offer to fill in its description and photos.
+    // Store barcodes (1.16): the number under a UPC/EAN barcode isn't the model number. It is
+    // linked to this product instead (saved with it), so the next scan of the same barcode
+    // fills in the model number, description and photos.
+    const allProducts = items.flatMap(i => i.rows.map(r => ({ product: r.product, project: r.project })));
+    const myIds = new Set(copies ? copies.map(c => c.id) : existing ? [existing.id] : []);
+    let barcode = (copies ? copies.find(c => c.barcode)?.barcode : existing?.barcode) || null;
     const dup = frag.querySelector('.dup-note');
     const pnEl = form.elements.partNumber;
     let dupHere = null;
@@ -1325,16 +1301,31 @@ export default {
       const pn = pnEl.value.trim();
       const it = pn && items.find(i => i.key === `pn:${pn.toLowerCase()}`);
       const rows = it ? it.rows.filter(r => copies ? !copies.some(c => c.id === r.product.id) : r.product.id !== existing?.id) : [];
-      if (!rows.length) { dup.hidden = true; return; }
+      // 1.23: a scanned barcode that is already linked to a product in this project counts too.
+      const bcHere = !existing && barcode && projectId
+        ? allProducts.find(x => x.project.id === projectId && !myIds.has(x.product.id) && sameBarcode(x.product.barcode, barcode)) : null;
+      if (!rows.length && !bcHere) { dup.hidden = true; return; }
       const here = copies ? rows.find(r => copies.some(c => c.projectId === r.project.id))
-        : projectId && rows.find(r => r.project.id === projectId);
+        : (projectId && rows.find(r => r.project.id === projectId)) || bcHere;
       dup.hidden = false;
       if (here) {
         dupHere = here.product;
-        dup.innerHTML = `<b>${esc(pn)} is already in ${esc(here.project.name)}</b> (${here.product.stock} in stock). Add stock to it instead, so it isn't listed twice.
-          <div class="actions"><button type="button" class="btn primary" data-a="open">Open it</button></div>`;
-        dup.querySelector('[data-a=open]').onclick = () => { DB.clearDraft().catch(() => {}); go(`#/i/${here.product.id}`, true); };
-      } else if (!existing) {
+        const name = pn || productName(here.product);
+        if (existing) {
+          dup.innerHTML = `<b>${esc(name)} is already in ${esc(here.project.name)}</b> (${here.product.stock} in stock). Add stock to it instead, so it isn't listed twice.
+            <div class="actions"><button type="button" class="btn primary" data-a="open">Open it</button></div>`;
+          dup.querySelector('[data-a=open]').onclick = () => go(`#/i/${here.product.id}`, true);
+        } else {
+          // 1.23: straight to Add stock on that product, instead of a second copy.
+          dup.innerHTML = `<b>You already have ${esc(name)} in ${esc(here.project.name)}</b> (${here.product.stock} in stock). Add stock to it, so it isn't listed twice.
+            <div class="actions"><button type="button" class="btn primary" data-a="open">+ Add stock to it</button></div>`;
+          dup.querySelector('[data-a=open]').onclick = async () => {
+            await DB.clearDraft().catch(() => {});
+            if (barcode && !here.product.barcode) await DB.saveProduct({ id: here.product.id, partNumber: here.product.partNumber, description: here.product.description, barcode }).catch(() => {});
+            pendingAdd = here.product.id; go(`#/i/${here.product.id}`, true);
+          };
+        }
+      } else if (rows.length && !existing) {
         const src = rows[0].product;
         dup.innerHTML = `<b>${esc(pn)} is already in ${esc(rows.map(r => r.project.name).join(', '))}.</b> It will show once on the Inventory tab, with the total of every project.
           ${(!form.elements.description.value.trim() && src.description) || (!photos.length && productPhotos(src).length) ? `<div class="actions"><button type="button" class="btn" data-a="fill">Use its description and photos</button></div>` : ''}`;
@@ -1354,76 +1345,69 @@ export default {
       pnEl.value = v; pnEl.dispatchEvent(new Event('input', { bubbles: true }));
       if (!quiet) toast(`Part number filled in: ${v}`);
     };
-    // Store barcodes (1.16): the number under a UPC/EAN barcode isn't the model number. It is
-    // linked to this product instead (saved with it), so the next scan of the same barcode
-    // fills in the model number, description and photos. A barcode the app hasn't seen yet
-    // is looked up online through the user's relay when one is set up, or with a
-    // Look it up online button that opens UPCitemdb or Google.
-    const allProducts = items.flatMap(i => i.rows.map(r => ({ product: r.product, project: r.project })));
-    const myIds = new Set(copies ? copies.map(c => c.id) : existing ? [existing.id] : []);
-    let barcode = (copies ? copies.find(c => c.barcode)?.barcode : existing?.barcode) || null;
+    // 1.23: scan first. Scan barcode → a barcode the app knows fills everything in; a new one is
+    // saved with this product and the camera goes on to Read model number. Type it in is last.
     let bc = barcode ? { status: 'linked' } : null;
     const bcEl = frag.querySelector('.bc-note');
     const descEl = form.elements.description;
+    const readPn = () => scanCode(onScan, { title: 'Read the model number', mode: 'text' });
+    const typePn = () => { pnEl.scrollIntoView({ block: 'center' }); pnEl.focus(); };
+    // After a scan, bring what changed on screen (the form is long, the scan card is at the top).
+    const reveal = (node) => setTimeout(() => { if (form.isConnected && !node.hidden) node.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 120);
     const drawBc = () => {
       bcEl.hidden = !barcode;
       if (!barcode) { bcEl.replaceChildren(); return; }
       const code = `<span class="bc-code">${ICON.barcode}${esc(barcode)}</span>`;
-      const lookBtns = `<button type="button" class="btn" data-a="look">Look it up online</button><button type="button" class="btn" data-a="read">${ICON.text}Read text</button>`;
       const html = {
         linked: `<div class="bc-line">${code}<span class="grow">Barcode linked to this product</span><button type="button" class="link-btn" data-a="unlink">Unlink</button></div>`,
         known: `<div class="card banner ok"><b>Barcode matched.</b> Filled in from ${esc(bc.from || 'your inventory')}. ${code}</div>`,
-        looking: `<div class="card banner"><span class="spin dark"></span> Looking up ${code} online…</div>`,
-        found: `<div class="card banner"><b>Found online:</b> ${esc(bc.found?.brand && !bc.found.title.toLowerCase().startsWith(bc.found.brand.toLowerCase()) ? `${bc.found.brand} · ${bc.found.title}` : bc.found?.title)}${bc.found?.model ? `<br>Model: <b>${esc(bc.found.model)}</b>` : '<br>No model number listed.'}
-          <div class="actions"><button type="button" class="btn primary" data-a="use">Use this</button></div>
-          <small class="hint">Check it matches the box. ${code}</small></div>`,
-        fresh: `<div class="card banner"><b>New barcode</b> ${code}<br>${bc.note ? `${esc(bc.note)} ` : ''}This number isn't the model number. Type the model number above, or read it off the label. The app will remember this barcode for next time.
-          <div class="actions">${lookBtns}</div>
-          <button type="button" class="link-btn" data-a="asis">Use the barcode number as the part number</button></div>`,
+        fresh: `<div class="card banner"><b>New barcode</b> ${code}<br>It will be saved with this product, so next time this barcode fills everything in.${pnEl.value.trim() ? '' : ` Now add the model number:
+          <div class="actions"><button type="button" class="btn" data-a="read">${ICON.text}Read model number</button><button type="button" class="btn" data-a="type">${ICON.pencil}Type it in</button></div>
+          <button type="button" class="link-btn" data-a="asis">Use the barcode number as the part number</button>`}</div>`,
       }[bc.status];
       bcEl.innerHTML = html;
       const on = (a, f) => { const b = bcEl.querySelector(`[data-a=${a}]`); if (b) b.onclick = f; };
-      on('unlink', () => { barcode = null; bc = null; drawBc(); saveDraft(); toast('Barcode unlinked. Tap Save to keep the change.'); });
-      on('look', () => menuSheet('Look it up online', LOOKUP_SITES(barcode).map(x => ({ label: `Search ${x.label}`, run: () => window.open(x.url, '_blank', 'noopener') })),
-        'Opens in your browser. Find the model number, then come back here and type it or use Read text. This form is kept.'));
-      on('read', () => scanCode((v) => fillPn(v), { title: 'Read the model number', mode: 'text' }));
+      on('unlink', () => { barcode = null; bc = null; drawBc(); checkDup(); saveDraft(); toast('Barcode unlinked. Tap Save to keep the change.'); });
+      on('read', readPn);
+      on('type', typePn);
       on('asis', () => { fillPn(barcode); bc = { status: 'linked' }; drawBc(); });
-      on('use', () => {
-        const f = bc.found;
-        if (f.model) fillPn(f.model, true);
-        const d = [f.brand && !f.title.toLowerCase().startsWith(f.brand.toLowerCase()) ? f.brand : '', f.title].filter(Boolean).join(' ');
-        if (d && !descEl.value.trim()) descEl.value = d;
-        bc = { status: 'linked' }; drawBc(); checkDup(); saveDraft();
-        toast(f.model ? `Filled in: ${f.model}` : 'Description filled in. Add the model number.');
-      });
     };
-    /** A scanned store barcode: match one already in the app, else look it up. */
-    async function useBarcode(code) {
+    /** A scanned store barcode: fill in the product it is linked to, else keep it as new. */
+    function useBarcode(code, { next = true } = {}) {
       barcode = code;
-      const hit = allProducts.find(x => !myIds.has(x.product.id) && sameBarcode(x.product.barcode, code));
+      const hits = allProducts.filter(x => !myIds.has(x.product.id) && sameBarcode(x.product.barcode, code));
+      const hit = hits.find(x => x.project.id === projectId) || hits[0];
       if (hit) {
         if (hit.product.partNumber) fillPn(hit.product.partNumber, true);
         if (!descEl.value.trim() && hit.product.description) descEl.value = hit.product.description;
         if (!photos.length && productPhotos(hit.product).length) { photos.push(...productPhotos(hit.product)); showPhoto(); }
         bc = { status: 'known', from: hit.project.name }; drawBc(); checkDup(); saveDraft();
         toast(`Barcode matched: ${productName(hit.product)}`);
+        reveal(dupHere ? dup : bcEl);
         return;
       }
-      bc = { status: 'looking' }; drawBc(); saveDraft();
-      let found;
-      let err = null;
-      try { found = await lookupOnline(code); } catch (e) { console.error(e); err = e; }
-      if (barcode !== code || !form.isConnected) return;
-      if (found) { bc = { status: 'found', found }; drawBc(); return; }
-      bc = { status: 'fresh', note: err ? (err.status === 429 ? "The free online lookup's daily limit is used up (about 100 a day). It resets tomorrow." : "Couldn't reach the online lookup.")
-        : found === null ? 'Not found online.' : '' };
-      drawBc();
+      bc = { status: 'fresh' }; drawBc(); checkDup(); saveDraft();
+      reveal(dupHere ? dup : bcEl);
+      // No model number yet: go on to reading it off the label (Close to type it instead).
+      if (next && !pnEl.value.trim()) {
+        toast('New barcode saved. Now read the model number.');
+        setTimeout(() => { if (form.isConnected && barcode === code && !pnEl.value.trim()) readPn(); }, 400);
+      }
     }
-    const onScan = (v, mode) => {
+    pnEl.addEventListener('change', () => { if (bc?.status === 'fresh') drawBc(); });
+    function onScan(v, mode) {
       if (mode === 'code' && isStoreBarcode(v)) return useBarcode(v);
       fillPn(v);
-    };
+      if (bc?.status === 'fresh') drawBc();
+      reveal(pnEl.closest('.field'));
+    }
     frag.getElementById('scanPn').onclick = () => scanCode(onScan, { title: 'Scan part number' });
+    const idStep = frag.getElementById('idStep');
+    if (idStep) {
+      idStep.querySelector('[data-a=scan]').onclick = () => scanCode(onScan, { title: 'Scan barcode', mode: 'code' });
+      idStep.querySelector('[data-a=read]').onclick = readPn;
+      idStep.querySelector('[data-a=type]').onclick = typePn;
+    }
     drawBc();
 
     if (form.elements.proj) form.elements.proj.onchange = () => {
@@ -1783,6 +1767,7 @@ export default {
 
     wireGallery(frag, photos);
     frag.querySelectorAll('[data-act]').forEach(b => b.onclick = () => stockAction(b.dataset.act, p));
+    if (pendingAdd === id) { pendingAdd = null; setTimeout(() => stockAction('in', p), 150); }
     frag.querySelector('[data-a=low]').onclick = () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]);
     frag.querySelectorAll('.hist li').forEach(li => li.onclick = () => {
       const r = rows.find(x => x.m.id === li.dataset.id);
@@ -1926,7 +1911,7 @@ export default {
       if (!bcNew) { st.q = s.value = v; draw(); }
       menuSheet(bcNew ? `Barcode ${v} isn't in your inventory` : `${v} isn't in your inventory`, [
         { label: bcNew ? 'Add inventory with this barcode' : `Add inventory with ${v}`, run: () => { scanPrefill = bcNew ? { barcode: v } : { pn: v }; go('#/inventory/new'); } },
-      ], bcNew ? 'Already have this product? Open it, tap ⋮ › Edit product and photos › Scan, and scan this barcode to link it.' : '');
+      ], bcNew ? 'Already have this product? Open it, tap + Add, then Scan its barcode. It will be linked from then on.' : '');
     }, { title: 'Scan to find' });
     const lo = frag.getElementById('lowOnly');
     if (lo) lo.onclick = () => { st.low = !st.low; lo.classList.toggle('on', st.low); lo.setAttribute('aria-pressed', st.low); draw(); };
@@ -3589,14 +3574,6 @@ export default {
           <input type="checkbox" class="switch" name="remind" ${backupPrefs.remind() ? 'checked' : ''}>
         </label>
       </div>
-      <h2 class="section">Barcodes</h2>
-      <div class="list">
-        <a class="card row" href="#/settings/lookup">
-          <div class="grow"><div class="t">Online barcode lookup</div><div class="s">${lookupPrefs.on()
-            ? `On${lookupPrefs.own() ? ', through your own relay' : ''}. New barcodes are looked up to fill in the model number and description.`
-            : 'Off. Turn it on to fill in the model number and description from a new barcode.'}</div></div>${ICON.chev}
-        </a>
-      </div>
       ${room ? `<h2 class="section">Storage on this phone</h2>
       <div class="list">
         <div class="card row">
@@ -3692,71 +3669,6 @@ export default {
       <div class="actions"><button class="btn primary" data-a="ok">Done</button></div>`, (el, close) => { el.querySelector('[data-a=ok]').onclick = close; });
   }
 
-  /** Settings › Online barcode lookup (1.16): on/off, a test, and (optional) the user's
-   *  own relay with click-by-click steps for a free Cloudflare account. */
-  function viewLookupSettings() {
-    setChrome({ title: 'Barcode lookup', back: '#/settings' });
-    const own = lookupPrefs.own();
-    const frag = h(`<div class="lookup-set">
-      <p class="desc">When you scan a barcode the app hasn't seen before, it looks it up online to fill in the model number and description. Only the barcode number is sent, to UPCitemdb's free product database (about 100 lookups a day) through a free public relay. Barcodes you have already linked to a product never need the internet.</p>
-      <div class="list">
-        <label class="card row switch-row">
-          <div class="grow"><div class="t">Look up new barcodes online</div><div class="s">You always see what was found and tap Use this</div></div>
-          <input type="checkbox" class="switch" name="on" ${lookupPrefs.on() ? 'checked' : ''}>
-        </label>
-      </div>
-      <div class="actions"><button class="btn" data-a="test">Test it</button></div>
-      <div class="card banner test-out" hidden></div>
-      <p class="hint">The public relays are free services run by others. They can be slow or stop working, and their users share the free daily limit. If lookups often fail, set up your own relay below.</p>
-      <details class="own-relay" ${own ? 'open' : ''}>
-        <summary>Use my own relay (optional)</summary>
-        <label class="field"><span>Relay address</span>
-          <input class="input" name="relay" type="url" inputmode="url" placeholder="https://barcode-lookup.yourname.workers.dev" value="${esc(own)}" autocomplete="off" spellcheck="false" autocapitalize="off">
-          <small class="hint">Leave empty to use the public relay.</small>
-        </label>
-        <div class="actions"><button class="btn primary" data-a="save">Save relay address</button></div>
-        <h2 class="section">Set up your own relay (one time, about 10 minutes)</h2>
-        <ol class="steps">
-          <li>Tap <b>Copy relay code</b>. It is a short piece of code the relay runs.
-            <button class="btn wide" data-a="copy" style="margin-top:8px">Copy relay code</button></li>
-          <li>In Chrome, go to <b>dash.cloudflare.com</b> and tap <b>Sign up</b>. The free plan is all you need. Confirm your email from the message they send.</li>
-          <li>Tap <b>☰</b> (top left) › <b>Compute (Workers)</b> › <b>Workers &amp; Pages</b>.</li>
-          <li>Tap <b>Create</b> › <b>Start with Hello World!</b>. Change the name to <b>barcode-lookup</b> and tap <b>Deploy</b>.</li>
-          <li>Tap <b>Edit code</b>. Select all of the code and delete it, then long-press and <b>Paste</b> the relay code.</li>
-          <li>Tap <b>Deploy</b> (top right) and confirm.</li>
-          <li>Copy the worker's address. It looks like <b>https://barcode-lookup.yourname.workers.dev</b>.</li>
-          <li>Paste it in <b>Relay address</b> above, tap <b>Save relay address</b>, then <b>Test it</b>.</li>
-        </ol>
-      </details>
-    </div>`);
-    const el = frag.firstElementChild, inp = el.querySelector('[name=relay]'), out = el.querySelector('.test-out');
-    const show = (html) => { out.hidden = false; out.innerHTML = html; };
-    el.querySelector('[name=on]').onchange = (e) => { ls.set('lookupOn', e.target.checked ? 'on' : 'off'); toast(e.target.checked ? 'Online lookup is on' : 'Online lookup is off'); };
-    el.querySelector('[data-a=copy]').onclick = async () => {
-      try { await navigator.clipboard.writeText(RELAY_CODE); toast('Relay code copied'); }
-      catch { sheet(`<h3>Relay code</h3><p class="desc">Copy all of this.</p><textarea class="input code-box" readonly>${esc(RELAY_CODE)}</textarea>
-        <div class="actions"><button class="btn primary" data-a="ok">Done</button></div>`, (s2, close) => { s2.querySelector('textarea').select(); s2.querySelector('[data-a=ok]').onclick = close; }); }
-    };
-    el.querySelector('[data-a=save]').onclick = () => {
-      const v = inp.value.trim().replace(/\/+$/, '');
-      if (v && !/^https:\/\/[^\s/]+/.test(v)) { toast('The address should start with https://'); inp.focus(); return; }
-      ls.set('lookupRelay', v); toast(v ? 'Saved. Lookups use your relay.' : 'Saved. Lookups use the public relay.');
-    };
-    el.querySelector('[data-a=test]').onclick = async () => {
-      show('<span class="spin dark"></span> Testing with a sample barcode…');
-      try {
-        const f = await lookupOnline('4002293401102', { force: true });
-        show(f === undefined ? "<b>No internet right now.</b> Try again when you have signal."
-          : f ? `<b>It works.</b> The sample barcode came back as: ${esc(f.title || f.model)}${f.model ? ` (model ${esc(f.model)})` : ''}.`
-          : "<b>The lookup works</b>, but the sample barcode wasn't found. That can happen. Try scanning a real product.");
-      } catch (e) {
-        show(e?.status === 429 ? "<b>The lookup works</b>, but today's free lookups are used up. It resets tomorrow."
-          : `<b>Couldn't reach the online lookup.</b> ${lookupPrefs.own() ? 'Check your relay address (it starts with https:// and ends in workers.dev) and that you tapped Deploy after pasting the code.' : 'The public relays may be down. Try again later, or set up your own relay below.'}`);
-      }
-    };
-    return frag;
-  }
-
   function viewWhatsNew() {
     setChrome({ title: "What's New", back: '#/settings' });
     if (!RELEASES.length) return h(`<div class="empty">No release notes.</div>`);
@@ -3778,8 +3690,8 @@ export default {
       ['Deleting inventory, projects or all data', 'To delete products but keep their project, tap <b>Settings</b> (bottom of the screen) › <b>Delete inventory</b>, tick the products (or <b>Select all</b> under a project) and tap <b>Delete</b>. To delete whole projects, tap <b>Delete projects</b>, tick the projects you want gone and tap <b>Delete</b>. To wipe everything, tap <b>Delete all data</b> and type <b>DELETE</b> to confirm. Both offer <b>Back up first</b>. A safety copy is kept, so if it was a mistake, tap <b>Undo</b> straight away or <b>Undo last delete</b> in Settings. Only the last restore or delete can be undone.'],
       ['Adding inventory', 'Tap <b>Add inventory</b> on the <b>Inventory</b> tab, or open a project and tap <b>Add inventory</b> there. From the Inventory tab, pick the <b>Project</b> first. Tap the photo box to take a picture, enter the model/part number and a description, then the quantity, team member, storage location and product owner, and tap <b>Add inventory</b>. If that part number is already in the project, the form says so: tap <b>Open it</b> and use <b>+ Add</b> there instead. If it is in another project, tap <b>Use its description and photos</b> to fill them in.'],
       ['Photos', 'Tap the photo box to open the camera inside the app. Tap the round button to take the picture, then <b>Use photo</b> or <b>Retake</b>. Tap ⚡ for the flashlight. If the camera won\'t start, tap <b>Use phone camera</b>. Or tap <b>Choose from library</b> for a saved picture. A product can have as many photos as you like: open the product, tap <b>⋮</b> › <b>Edit product and photos</b>, then tap <b>+ Add</b>. The <b>★ main photo</b> is the one shown in lists. Tap a photo there to make it the main photo or remove it. On the product page, swipe the photos left and right and tap one to see it full size. In full size, pinch or double-tap to zoom, swipe to see the next photo, tap once to hide the buttons, and use your phone\'s Back button to close it. In a product list, press and hold a photo to see it full size without opening the product.'],
-      ['Scanning barcodes and labels', 'On <b>Add inventory</b> or <b>Edit product</b>, tap <b>Scan</b> in the Model / part number box. In <b>Barcode</b> mode, point at a barcode or QR code: the phone buzzes and the number is filled in. For a label with no barcode, tap <b>Read text</b>, fit the part number inside the box and tap the round button, then tap the right number in the list. Check it matches the label, since letters like O and 0 can get mixed up. To find a product, tap the barcode button in the search box on the <b>Inventory</b> tab or inside a project and scan it. If it isn\'t there yet, tap <b>Add inventory</b> and the number is filled in. All of this works with no internet. Read text downloads its reader (about 6 MB) the first time you use it.'],
-      ['Store barcodes (UPC)', 'The number under a store barcode isn\'t the model number, so the app links the barcode to the product instead. The first time, type the model number or use <b>Read text</b>, then add the product. After that, scanning that barcode anywhere fills in the model number, description and photos. To link a barcode to a product you already have, open it › <b>⋮</b> › <b>Edit product and photos</b> › <b>Scan</b>. <b>Look it up online</b> searches UPCitemdb or Google for a new barcode. New barcodes are also looked up online automatically: you see what was found and tap <b>Use this</b>. Only the barcode number is sent. Turn it off or test it in <b>Settings</b> › <b>Online barcode lookup</b>. The free lookup allows about 100 barcodes a day.'],
+      ['Scanning barcodes and labels', 'At the top of <b>Add inventory</b> there are three ways to fill in the product, best first. <b>Scan barcode</b>: point the camera at the barcode and the phone buzzes when it reads it. <b>Read model number</b>, for a label with no barcode: fit the model number inside the box, tap the round button, then tap the right number in the list. Check it matches the label, since letters like O and 0 can get mixed up. <b>Type it in</b> if neither works. You can also tap <b>Scan</b> in the Model / part number box, on Add inventory or Edit product. To find a product, tap the barcode button in the search box on the <b>Inventory</b> tab or inside a project and scan it. If it isn\'t there yet, tap <b>Add inventory</b> and the number is filled in. All of this works with no internet. Read model number downloads its reader (about 6 MB) the first time you use it.'],
+      ['Store barcodes (UPC)', 'The number under a store barcode isn\'t the model number, so the app saves the barcode with the product instead. The first time you scan a new barcode on <b>Add inventory</b>, the app keeps it and opens <b>Read model number</b> for you. Read it off the label, or close the camera and type it, then add the product. After that, scanning that barcode on Add inventory fills in the model number, description and photos. If the product is already in the project you picked, tap <b>Add stock to it</b> so it isn\'t listed twice. To link a barcode to a product you already have, open it, tap <b>+ Add</b>, then <b>Scan its barcode</b>. Barcodes never use the internet: only products you have scanned before are known.'],
       ['Adding and removing stock', 'Tap a product to open it, then tap <b>+ Add</b> or <b>− Remove</b>. Pick the date (today is filled in), enter the quantity and, if you like, a note such as "10 for sections 15A". Add asks for the storage location and product owner. Remove asks where the stock comes from and won\'t let you take more than that spot holds. The form shows the stock there and the total after the change. Notes you used recently appear under the note box: tap one to reuse it. Right after saving, tap <b>Undo</b> at the bottom if it was a mistake.'],
       ['Storage locations and product owners', 'Stock is counted separately for each storage location (for example Bin A, Truck) and product owner. The product page shows the total and how much is at each one. In the Add form, pick a storage location and product owner, or choose <b>+ New storage location…</b> / <b>+ New product owner…</b> to type a new one. The names the project already uses show first, under <b>This project</b>. Every project shares one list of each: tap <b>Lists</b> (bottom of the screen). Tap a name there to see what is stored there (or owned), and to rename or remove it with <b>⋮</b>. Renaming updates every project and History.'],
       ['If the app gets closed', 'The Add inventory form saves what you type as you go. If the phone closes the app before you tap <b>Add inventory</b>, open the form again and it is filled back in, photos included. Tap <b>Start over</b> to clear it.'],
@@ -3942,7 +3854,6 @@ export default {
       else if (parts[0] === 'i' && parts[1]) node = await viewProduct(parts[1]);
       else if (parts[0] === 'settings' && parts[1] === 'new') node = viewWhatsNew();
       else if (parts[0] === 'settings' && parts[1] === 'help') node = viewHelp();
-      else if (parts[0] === 'settings' && parts[1] === 'lookup') node = viewLookupSettings();
       else if (parts[0] === 'inventory' && parts[1] === 'new') node = await viewProductForm(null, null, true);
       else if (parts[0] === 'inventory' && parts[1] && parts[2] === 'edit') node = await viewProductForm(null, null, false, decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory' && parts[1]) node = await viewInventoryItem(decodeURIComponent(parts[1]));
