@@ -32,6 +32,13 @@ A phone-first inventory tracker that works offline and installs to your home scr
   ones first; nothing fills in until the user taps one. The search boxes on the Inventory tab and
   inside a project have a scan button too (*Scan to find*): one match opens the product, no match
   offers Add inventory with the number filled in. All offline; see `vendor/README.md`.
+- **Store barcodes** (1.16, 1.23): a UPC/EAN number is saved as `product.barcode`, not as the part
+  number. *Add inventory* starts with a *Scan it first* card (Scan barcode · Read model number ·
+  Type it in). A known barcode fills in part number, description and photos; if it is already in
+  the chosen project the form offers *Add stock to it* (opens that product's Add stock sheet). A new
+  barcode is kept with the form and the scanner goes on to Read text. *Add stock* on a product with
+  no barcode has *Scan its barcode*, which links it to that product and its same-part-number copies.
+  There is no online lookup (removed in 1.23); barcodes never leave the phone.
 - **Projects** keep inventory separate per job.
 - **Products** have a photo, model/part number, description and stock count.
 - **Add / Remove** on the product page logs each change with a date (defaults to today),
@@ -121,5 +128,5 @@ This is what reports, CSV export and backup/restore read.
 build, createdAt, counts, data: { projects, products, movements } }`, the stores as-is with each
 `photo` as a data URL. Restore rejects other files, files from a newer build, and damaged files,
 and recomputes each `product.stock` from its entries. The `meta` store (DB version 3) keeps
-`beforeRestore`, the data as it was before the last restore. Products keep an unused `barcode`
-field for barcode scanning.
+`beforeRestore`, the data as it was before the last restore. Products keep a `barcode`
+field (store barcode linked to the product).

@@ -4,6 +4,18 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.23', build: 26, date: '2026-12-13',
+    title: 'Scan first when adding inventory',
+    changes: [
+      'Add inventory now starts with a big Scan barcode button, with Read model number and Type it in under it. Use them in that order: barcode first, then the label, then typing.',
+      'A barcode the app knows fills in the model number, description and photos for you.',
+      'A new barcode is saved with the product when you add it, so next time it fills everything in. The camera then goes straight to Read model number. Close it to type the number instead.',
+      'If the product is already in the project you picked, tap Add stock to it. Its Add stock form opens, so it isn\'t listed twice.',
+      'Products you already have: tap + Add, then Scan its barcode, to link a barcode to it.',
+      'The online barcode lookup is gone, and so is its page in Settings. Barcodes never use the internet now.',
+    ],
+  },
+  {
     version: '1.22', build: 25, date: '2026-12-03',
     title: 'Share the app with others',
     changes: [
