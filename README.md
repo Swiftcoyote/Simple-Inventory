@@ -6,6 +6,9 @@ A phone-first inventory tracker that works offline and installs to your home scr
 (on your phone, use the browser's *Add to Home Screen* to install it).
 
 - **Tabs** (1.9): a bottom tab bar switches between Projects, Inventory, Lists (1.10), Reports and Settings.
+- **Settings pages** (1.24): Settings has two swipeable pages like Lists: *App* (What's New, Help,
+  About, Share this app, plus a red Last backup line when a backup is overdue) and *Your data*
+  (Backup and export, Storage on this phone, Delete data). It opens on the page used last.
   Swipe left/right on those four screens to change tab (not inside projects, not from the
   screen edges). Tab switches replace the history entry, and Projects reopens the last
   project/product.
@@ -59,11 +62,11 @@ A phone-first inventory tracker that works offline and installs to your home scr
 - **Low-stock warning**: optional number per product; at or below it the product is flagged
   "Low", the project shows a low count, and "Low stock only" filters the list.
 
-- **Share this app** (Settings, 1.22): the live link with *Copy*, *Share…* (phone share menu)
+- **Share this app** (Settings › App, 1.22): the live link with *Copy*, *Share…* (phone share menu)
   and *Show QR code* (made on the phone by the bundled ZXing, works offline). Notes that each
   person gets their own separate copy with no syncing, plus an install tip.
 
-- **Backup and export** (Settings): *Back up now* makes one JSON file with everything
+- **Backup and export** (Settings › Your data): *Back up now* makes one JSON file with everything
   (photos as data URLs) to share or save; *Restore from backup* replaces all data with a
   backup file, after keeping a safety copy (*Undo last restore*). *Export to spreadsheet*
   makes Stock and History CSV files for one project or all, with location and owner columns.

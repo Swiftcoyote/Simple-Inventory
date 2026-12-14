@@ -4,6 +4,18 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.24', build: 27, date: '2026-12-13',
+    title: 'Tidier Settings, on two pages',
+    changes: [
+      'Settings now has two pages, like the Lists tab. Tap App or Your data at the top, or swipe left and right.',
+      'App: What\'s New, Help, About and Share this app.',
+      'Your data: Backup and export, Storage on this phone, and Delete data at the bottom, out of the way.',
+      'If a backup is overdue, a red Last backup line shows at the top of the App page. Tap it to go to Your data.',
+      'Settings opens on the page you used last.',
+      'The note at the top about storage locations, product owners and team members being on the Lists tab is gone.',
+    ],
+  },
+  {
     version: '1.23', build: 26, date: '2026-12-13',
     title: 'Scan first when adding inventory',
     changes: [
