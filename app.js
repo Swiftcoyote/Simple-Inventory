@@ -1088,7 +1088,7 @@
           if (name) { await DB.saveProject({ id, name }); render(); }
         } },
         { label: 'Delete project', danger: true, run: async () => {
-          if (await confirmSheet('Delete project?', `"${project.name}" and all its products and history will be deleted from this phone. A safety copy is kept, so you can undo this from Settings.`)) {
+          if (await confirmSheet('Delete project?', `"${project.name}" and all its products and history will be deleted from this phone. A safety copy is kept, so you can undo this from Settings › Your data.`)) {
             await DB.deleteProject(id); goBack('#/');
             toast('Project deleted', [{ label: 'Undo', run: undoRestore }]);
           }
@@ -2633,7 +2633,7 @@
           <dt>App</dt><dd>Version ${esc(b.version)} · Build ${esc(b.build)}</dd>
           <dt>Holds</dt><dd>${esc(countsText(b.counts))}</dd>
         </dl>
-        <p class="desc warn-box"><b>Everything on this phone will be replaced</b> (now ${esc(countsText(cur))}). A safety copy of it is kept, so you can undo this from Settings.</p>
+        <p class="desc warn-box"><b>Everything on this phone will be replaced</b> (now ${esc(countsText(cur))}). A safety copy of it is kept, so you can undo this from Settings › Your data.</p>
         <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn out" data-a="ok">Replace</button></div>`,
         (el, close) => {
           el.querySelector('[data-a=no]').onclick = close;
@@ -2673,7 +2673,7 @@
   };
 
   async function viewDeleteProjects() {
-    setChrome({ title: 'Delete projects', back: '#/settings' });
+    setChrome({ title: 'Delete projects', back: '#/settings/data' });
     const projects = await DB.listProjects();
     if (!projects.length) return h(`<div class="empty">${ICON.box}<b>No projects</b>There is nothing to delete.</div>`);
     const frag = h(`<div class="del-page">
@@ -2707,7 +2707,7 @@
   }
 
   async function viewDeleteItems() {
-    setChrome({ title: 'Delete inventory', back: '#/settings' });
+    setChrome({ title: 'Delete inventory', back: '#/settings/data' });
     const projects = (await DB.listProjects()).filter(p => p.items);
     if (!projects.length) return h(`<div class="empty">${ICON.box}<b>No inventory</b>There are no products to delete.</div>`);
     const nat = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
@@ -2769,7 +2769,7 @@
     const shown = items.slice(0, 8);
     sheet(`<h3>Delete ${n === 1 ? 'this product' : `these ${n} products`}?</h3>
       <div class="file-list">${shown.map(p => `<div><span class="file-name">${esc(p.partNumber || 'No part number')}</span> · ${esc(pName[p.projectId] || '')}</div>`).join('')}${n > shown.length ? `<div>and ${n - shown.length} more</div>` : ''}</div>
-      <p class="desc warn-box">This deletes ${esc(plural(n, 'product'))} (${esc(plural(units, 'unit'))} in stock), ${entries} History ${entries === 1 ? 'entry' : 'entries'} and ${esc(plural(photos, 'photo'))} from this phone. The projects stay. A safety copy is kept, so you can undo this from Settings.</p>
+      <p class="desc warn-box">This deletes ${esc(plural(n, 'product'))} (${esc(plural(units, 'unit'))} in stock), ${entries} History ${entries === 1 ? 'entry' : 'entries'} and ${esc(plural(photos, 'photo'))} from this phone. The projects stay. A safety copy is kept, so you can undo this from Settings › Your data.</p>
       <button class="btn wide" data-a="backup">Back up first</button>
       <p class="desc hint">${backupLine()}</p>
       <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn out" data-a="ok">Delete</button></div>`,
@@ -2780,7 +2780,7 @@
           close();
           try { await DB.deleteProducts(ids); }
           catch (e) { console.error(e); toast('Could not delete. Nothing was changed.'); return; }
-          go('#/settings', true);
+          go('#/settings/data', true);
           toast(n === 1 ? 'Product deleted' : `${n} products deleted`, [{ label: 'Undo', run: undoRestore }]);
         };
       });
@@ -2800,7 +2800,7 @@
     const n = names.length;
     sheet(`<h3>Delete ${n === 1 ? 'this project' : `these ${n} projects`}?</h3>
       <div class="file-list">${names.map(x => `<div class="file-name">${esc(x)}</div>`).join('')}</div>
-      <p class="desc warn-box">This deletes ${esc(countsText(gone))} from this phone. A safety copy is kept, so you can undo this from Settings.</p>
+      <p class="desc warn-box">This deletes ${esc(countsText(gone))} from this phone. A safety copy is kept, so you can undo this from Settings › Your data.</p>
       <button class="btn wide" data-a="backup">Back up first</button>
       <p class="desc hint">${backupLine()}</p>
       <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn out" data-a="ok">Delete</button></div>`,
@@ -2811,7 +2811,7 @@
           close();
           try { await DB.deleteProjects(ids); }
           catch (e) { console.error(e); toast('Could not delete. Nothing was changed.'); return; }
-          go('#/settings', true);
+          go('#/settings/data', true);
           toast(n === 1 ? 'Project deleted' : `${n} projects deleted`, [{ label: 'Undo', run: undoRestore }]);
         };
       });
@@ -2821,7 +2821,7 @@
     const cur = countsOf(await DB.exportAll());
     if (!cur.projects && !cur.products && !cur.entries) { toast('There is no data to delete'); return; }
     sheet(`<h3>Delete all data?</h3>
-      <p class="desc warn-box"><b>Everything on this phone will be erased:</b> ${esc(countsText(cur))}. Your settings, like the backup reminder, stay. A safety copy is kept, so you can undo this from Settings.</p>
+      <p class="desc warn-box"><b>Everything on this phone will be erased:</b> ${esc(countsText(cur))}. Your settings, like the backup reminder, stay. A safety copy is kept, so you can undo this from Settings › Your data.</p>
       <button class="btn wide" data-a="backup">Back up first</button>
       <p class="desc hint">${backupLine()}</p>
       <form>
@@ -3541,24 +3541,61 @@
       <ul class="changes">${r.changes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
     </div>`;
 
-  async function viewSettings() {
+  // 1.24: Settings has two swipeable pages, like Lists: App (updates, help, about, share)
+  // and Your data (backup and export, storage, delete).
+  const SET_TABS = [['app', 'App'], ['data', 'Your data']];
+  const SET_KEYS = SET_TABS.map(t => t[0]);
+  const lastSet = { get: () => SET_KEYS.includes(ss.get('setTab')) ? ss.get('setTab') : 'app', set: (v) => ss.set('setTab', v) };
+  const setHash = (k) => `#/settings/${k}`;
+
+  async function viewSettings(sub) {
+    if (!SET_KEYS.includes(sub)) sub = lastSet.get();
+    lastSet.set(sub);
     setChrome({ title: 'Settings' });
     const last = backupPrefs.last();
     const [safe, room] = await Promise.all([DB.beforeRestore().catch(() => null), DB.storageInfo()]);
     const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(0.1, b / 1e6).toFixed(1)} MB`;
-    const frag = h(`<div>
-      <p class="desc">Storage locations, product owners and team members are on the <b>Lists</b> tab.</p>
+    const tabs = `<nav class="seg" aria-label="Settings">${SET_TABS.map(([k, t]) =>
+      `<a href="${setHash(k)}" data-sub="${k}" class="${k === sub ? 'on' : ''}" ${k === sub ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+    // Red when a backup is overdue (or never made); the App-page nudge follows the Backup reminder switch.
+    const late = !last || backupPrefs.due();
+    const nudge = backupPrefs.due();
+    const ver = verLabel(RELEASES[0] || { version: '?', build: '?' });
+    const appPage = `
+      ${nudge ? `<a class="card row" href="${setHash('data')}" data-sub="data">
+        <div class="grow"><div class="t low-txt">${last ? `Last backup ${esc(ago(last))}` : 'Never backed up'}</div><div class="s">Tap to back up on the Your data page</div></div>${ICON.chev}
+      </a>` : ''}
+      <h2 class="section">Updates</h2>
+      <div class="list">
+        <a class="card row" href="#/settings/new">
+          <div class="grow"><div class="t">What's New</div><div class="s">${ver} and earlier releases</div></div>${ICON.chev}
+        </a>
+      </div>
+      <h2 class="section">Help</h2>
+      <div class="list">
+        <a class="card row" href="#/settings/help">
+          <div class="grow"><div class="t">How to use the app</div><div class="s">Projects, products, photos, stock and updates</div></div>${ICON.chev}
+        </a>
+      </div>
+      <h2 class="section">About</h2>
+      <div class="card about">
+        <div class="t">Simple Inventory</div>
+        <div class="s">${ver}</div>
+        <div class="s">All data is stored only on this phone.</div>
+        <a class="btn primary" href="${COMMITS_URL}" target="_blank" rel="noopener">View all changes on GitHub</a>
+      </div>
       <h2 class="section">Share this app</h2>
       <div class="card share-card">
         <div class="share-link"><div class="share-url">${esc(APP_URL.replace(/^https:\/\//, '').replace(/\/$/, ''))}</div><button class="btn" data-a="copy-link">Copy</button></div>
         <div class="share-btns">${navigator.share ? '<button class="btn primary" data-a="share-link">Share…</button>' : ''}<button class="btn" data-a="qr">Show QR code</button></div>
         <p class="s">Each person gets their own separate copy. Nothing is shared or synced between phones.</p>
         <p class="s">To install: open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app.</p>
-      </div>
+      </div>`;
+    const dataPage = `
       <h2 class="section">Backup and export</h2>
       <div class="list">
         <button class="card row" data-a="backup">
-          <div class="grow"><div class="t">Back up now</div><div class="s ${last && !backupPrefs.due() ? '' : 'low-txt'}">${last ? `Last backup: ${esc(ago(last))}` : 'Never backed up'}</div></div>${ICON.chev}
+          <div class="grow"><div class="t">Back up now</div><div class="s ${late ? 'low-txt' : ''}">${last ? `Last backup: ${esc(ago(last))}` : 'Never backed up'}</div></div>${ICON.chev}
         </button>
         <button class="card row" data-a="restore">
           <div class="grow"><div class="t">Restore from backup</div><div class="s">Replace this phone's data with a backup file</div></div>${ICON.chev}
@@ -3597,38 +3634,26 @@
         <button class="card row" data-a="wipe">
           <div class="grow"><div class="t danger-txt">Delete all data</div><div class="s">Erase every project, product, photo, storage location, product owner and History entry on this phone</div></div>${ICON.chev}
         </button>
-      </div>
-      <h2 class="section">Updates</h2>
-      <div class="list">
-        <a class="card row" href="#/settings/new">
-          <div class="grow"><div class="t">What's New</div><div class="s">${verLabel(RELEASES[0] || { version: '?', build: '?' })} and earlier releases</div></div>${ICON.chev}
-        </a>
-      </div>
-      <h2 class="section">Help</h2>
-      <div class="list">
-        <a class="card row" href="#/settings/help">
-          <div class="grow"><div class="t">How to use the app</div><div class="s">Projects, products, photos, stock and updates</div></div>${ICON.chev}
-        </a>
-      </div>
-      <h2 class="section">About</h2>
-      <div class="card about">
-        <div class="t">Simple Inventory</div>
-        <div class="s">${verLabel(RELEASES[0] || { version: '?', build: '?' })}</div>
-        <div class="s">All data is stored only on this phone.</div>
-        <a class="btn primary" href="${COMMITS_URL}" target="_blank" rel="noopener">View all changes on GitHub</a>
-      </div>
-    </div>`);
-    frag.querySelector('[data-a=copy-link]').onclick = copyAppLink;
-    const sh = frag.querySelector('[data-a=share-link]');
-    if (sh) sh.onclick = shareAppLink;
-    frag.querySelector('[data-a=qr]').onclick = qrSheet;
-    frag.querySelector('[data-a=backup]').onclick = backupNow;
-    frag.querySelector('[data-a=restore]').onclick = restorePick;
-    frag.querySelector('[data-a=csv]').onclick = () => exportSheet();
-    const u = frag.querySelector('[data-a=undo]');
-    if (u) u.onclick = undoRestore;
-    frag.querySelector('[data-a=wipe]').onclick = deleteAllSheet;
-    frag.querySelector('[name=remind]').onchange = (e) => {
+      </div>`;
+    const frag = h(`<div class="lists">${tabs}<div class="sub-body">${sub === 'app' ? appPage : dataPage}</div></div>`);
+    frag.querySelectorAll('[data-sub]').forEach(a => a.onclick = (e) => {
+      e.preventDefault();
+      const to = a.dataset.sub;
+      if (to === sub) return;
+      slideDir = Math.sign(SET_KEYS.indexOf(to) - SET_KEYS.indexOf(sub));
+      go(setHash(to), true);
+    });
+    const on = (sel, fn) => { const el = frag.querySelector(sel); if (el) el.onclick = fn; };
+    on('[data-a=copy-link]', copyAppLink);
+    on('[data-a=share-link]', shareAppLink);
+    on('[data-a=qr]', qrSheet);
+    on('[data-a=backup]', backupNow);
+    on('[data-a=restore]', restorePick);
+    on('[data-a=csv]', () => exportSheet());
+    on('[data-a=undo]', undoRestore);
+    on('[data-a=wipe]', deleteAllSheet);
+    const rm = frag.querySelector('[name=remind]');
+    if (rm) rm.onchange = (e) => {
       ls.set('backupReminder', e.target.checked ? 'on' : 'off');
       toast(e.target.checked ? 'Backup reminder on' : 'Backup reminder off');
     };
@@ -3670,7 +3695,7 @@
   }
 
   function viewWhatsNew() {
-    setChrome({ title: "What's New", back: '#/settings' });
+    setChrome({ title: "What's New", back: '#/settings/app' });
     if (!RELEASES.length) return h(`<div class="empty">No release notes.</div>`);
     const [cur, ...older] = RELEASES;
     return h(`<div>
@@ -3682,12 +3707,12 @@
   }
 
   function viewHelp() {
-    setChrome({ title: 'Help', back: '#/settings' });
+    setChrome({ title: 'Help', back: '#/settings/app' });
     const topics = [
-      ['Getting around', 'The bar at the bottom of the screen has four tabs: <b>Projects</b> (your projects and their products), <b>Inventory</b> (every product from every project in one list), <b>Reports</b> and <b>Settings</b>. Tap a tab to switch, or swipe left or right on the Projects, Inventory, Reports or Settings screen to move to the next tab. Going back to <b>Projects</b> takes you to the project or product you had open; tap <b>Projects</b> again for the list of projects. The tabs hide while you fill in a product form.'],
+      ['Getting around', 'The bar at the bottom of the screen has five tabs: <b>Projects</b> (your projects and their products), <b>Inventory</b> (every product from every project in one list), <b>Lists</b> (storage locations, product owners and team members), <b>Reports</b> and <b>Settings</b>. Tap a tab to switch, or swipe left or right on a tab\'s main screen to move to the next one. <b>Lists</b> and <b>Settings</b> have pages of their own (tap the names at the top): swiping goes through those first. Settings has <b>App</b> (What\'s New, Help, About, Share this app) and <b>Your data</b> (backup, restore, export, storage and deleting). Going back to <b>Projects</b> takes you to the project or product you had open; tap <b>Projects</b> again for the list of projects. The tabs hide while you fill in a product form.'],
       ['Inventory (all projects)', 'The <b>Inventory</b> tab lists every product from every project, including ones with 0 in stock. Products with the same part number in different projects are shown once with the combined total. Search by part number, description or project, or tap <b>Filters and sort</b>. Tap a product to see its photos, the total in stock and <b>Where it is</b>: a card for each project with its storage locations, product owners and how many are at each. Tap <b>+ Add</b>, <b>⇄ Move</b> or <b>− Remove</b> there and pick the project first. Tap a project card to open the product in that project with its History. Tap <b>⋮</b> at the top right to edit the product and photos (one project or <b>All projects</b> at once), move stock, set the low-stock warning, correct the count or delete it from a project. To change who owns the stock, use <b>⇄ Move</b> and pick the new Product Owner. <b>Recent activity</b> shows the last 5 changes; tap <b>See all in Reports</b> for the rest.'],
       ['Projects', 'Each project keeps its own inventory. On the <b>Projects</b> tab tap <b>New project</b>. Open a project and tap <b>⋮</b> to rename or delete it.'],
-      ['Deleting inventory, projects or all data', 'To delete products but keep their project, tap <b>Settings</b> (bottom of the screen) › <b>Delete inventory</b>, tick the products (or <b>Select all</b> under a project) and tap <b>Delete</b>. To delete whole projects, tap <b>Delete projects</b>, tick the projects you want gone and tap <b>Delete</b>. To wipe everything, tap <b>Delete all data</b> and type <b>DELETE</b> to confirm. Both offer <b>Back up first</b>. A safety copy is kept, so if it was a mistake, tap <b>Undo</b> straight away or <b>Undo last delete</b> in Settings. Only the last restore or delete can be undone.'],
+      ['Deleting inventory, projects or all data', 'To delete products but keep their project, tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Delete inventory</b>, tick the products (or <b>Select all</b> under a project) and tap <b>Delete</b>. To delete whole projects, tap <b>Delete projects</b>, tick the projects you want gone and tap <b>Delete</b>. To wipe everything, tap <b>Delete all data</b> and type <b>DELETE</b> to confirm. Both offer <b>Back up first</b>. A safety copy is kept, so if it was a mistake, tap <b>Undo</b> straight away or <b>Undo last delete</b> in Settings › <b>Your data</b>. Only the last restore or delete can be undone.'],
       ['Adding inventory', 'Tap <b>Add inventory</b> on the <b>Inventory</b> tab, or open a project and tap <b>Add inventory</b> there. From the Inventory tab, pick the <b>Project</b> first. Tap the photo box to take a picture, enter the model/part number and a description, then the quantity, team member, storage location and product owner, and tap <b>Add inventory</b>. If that part number is already in the project, the form says so: tap <b>Open it</b> and use <b>+ Add</b> there instead. If it is in another project, tap <b>Use its description and photos</b> to fill them in.'],
       ['Photos', 'Tap the photo box to open the camera inside the app. Tap the round button to take the picture, then <b>Use photo</b> or <b>Retake</b>. Tap ⚡ for the flashlight. If the camera won\'t start, tap <b>Use phone camera</b>. Or tap <b>Choose from library</b> for a saved picture. A product can have as many photos as you like: open the product, tap <b>⋮</b> › <b>Edit product and photos</b>, then tap <b>+ Add</b>. The <b>★ main photo</b> is the one shown in lists. Tap a photo there to make it the main photo or remove it. On the product page, swipe the photos left and right and tap one to see it full size. In full size, pinch or double-tap to zoom, swipe to see the next photo, tap once to hide the buttons, and use your phone\'s Back button to close it. In a product list, press and hold a photo to see it full size without opening the product.'],
       ['Scanning barcodes and labels', 'At the top of <b>Add inventory</b> there are three ways to fill in the product, best first. <b>Scan barcode</b>: point the camera at the barcode and the phone buzzes when it reads it. <b>Read model number</b>, for a label with no barcode: fit the model number inside the box, tap the round button, then tap the right number in the list. Check it matches the label, since letters like O and 0 can get mixed up. <b>Type it in</b> if neither works. You can also tap <b>Scan</b> in the Model / part number box, on Add inventory or Edit product. To find a product, tap the barcode button in the search box on the <b>Inventory</b> tab or inside a project and scan it. If it isn\'t there yet, tap <b>Add inventory</b> and the number is filled in. All of this works with no internet. Read model number downloads its reader (about 6 MB) the first time you use it.'],
@@ -3707,11 +3732,11 @@
       ['“Not set”', 'Stock recorded before version 1.3 has no storage location or product owner, so it shows as <b>Not set</b>. To sort it out, use <b>⇄ Move</b> to move it to the right storage location and product owner, or tap an old History entry and <b>Edit</b> it.'],
       ['Bigger photos in lists', 'Above a product list (on the <b>Inventory</b> tab or inside a project), tap the switch on the right: the first button is <b>List</b> (small photos), the middle one is <b>Big photos</b> and the last one is <b>Grid</b> (2 big photo cards per row, with the count on the photo). The app remembers your choice.'],
       ['Searching', 'Inside a project, type in the search box to find products by part number or description.'],
-      ['Sharing the app with someone', 'Tap <b>Settings</b> (bottom of the screen) and look under <b>Share this app</b>. Tap <b>Copy</b> to copy the link and paste it anywhere, or tap <b>Share…</b> to send it by text, email or another app. If the person is next to you, tap <b>Show QR code</b> and have them point their phone\'s camera at it. They open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app. Each person gets their own separate copy: nothing you add shows up on their phone, and nothing is synced.'],
-      ['Updates', "The app checks for updates whenever you open it. When one arrives, it refreshes once by itself and shows <b>What's New</b>. Your data is not affected. You can see the version and build here in Settings."],
-      ['Backing up', 'Your inventory is stored only on this phone, so make a backup now and then. Tap <b>Settings</b> (bottom of the screen) › <b>Back up now</b>. When the backup is ready, tap <b>Share or save…</b> and pick where it goes, for example Google Drive, Files, or an email to yourself. Or tap <b>Save to phone</b> to put it in Downloads. The file holds every project, product, photo, storage location, product owner, team member and History entry. Settings shows when you last backed up, and the Projects screen reminds you after 7 days (turn this off with <b>Backup reminder</b>).'],
-      ['Restoring a backup', 'Tap <b>Settings</b> (bottom of the screen) › <b>Restore from backup</b> and pick the backup file. The app shows what is in it before anything changes. Tap <b>Replace</b> to swap everything on this phone for the backup. A safety copy of what was there is kept: if you restored the wrong file, tap <b>Undo last restore</b> in Settings.'],
-      ['Exporting to a spreadsheet', 'Tap <b>Settings</b> (bottom of the screen) › <b>Export to spreadsheet (CSV)</b>, or open a project and tap <b>⋮</b> › <b>Export to spreadsheet (CSV)</b>. Pick a project or All projects, and what to export: the <b>Stock list</b> (one row per product, storage location and product owner) and/or <b>History</b> (every add, remove, move and count with its date and note). The files open in Excel, Google Sheets or Numbers.'],
+      ['Sharing the app with someone', 'Tap <b>Settings</b> (bottom of the screen) › <b>App</b> and scroll down to <b>Share this app</b>. Tap <b>Copy</b> to copy the link and paste it anywhere, or tap <b>Share…</b> to send it by text, email or another app. If the person is next to you, tap <b>Show QR code</b> and have them point their phone\'s camera at it. They open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app. Each person gets their own separate copy: nothing you add shows up on their phone, and nothing is synced.'],
+      ['Updates', "The app checks for updates whenever you open it. When one arrives, it refreshes once by itself and shows <b>What's New</b>. Your data is not affected. You can see the version and build in Settings › <b>App</b>, under <b>About</b>."],
+      ['Backing up', 'Your inventory is stored only on this phone, so make a backup now and then. Tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Back up now</b>. When the backup is ready, tap <b>Share or save…</b> and pick where it goes, for example Google Drive, Files, or an email to yourself. Or tap <b>Save to phone</b> to put it in Downloads. The file holds every project, product, photo, storage location, product owner, team member and History entry. Settings shows when you last backed up (in red at the top of the <b>App</b> page when one is overdue), and the Projects screen reminds you after 7 days (turn this off with <b>Backup reminder</b>).'],
+      ['Restoring a backup', 'Tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Restore from backup</b> and pick the backup file. The app shows what is in it before anything changes. Tap <b>Replace</b> to swap everything on this phone for the backup. A safety copy of what was there is kept: if you restored the wrong file, tap <b>Undo last restore</b> in Settings › <b>Your data</b>.'],
+      ['Exporting to a spreadsheet', 'Tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Export to spreadsheet (CSV)</b>, or open a project and tap <b>⋮</b> › <b>Export to spreadsheet (CSV)</b>. Pick a project or All projects, and what to export: the <b>Stock list</b> (one row per product, storage location and product owner) and/or <b>History</b> (every add, remove, move and count with its date and note). The files open in Excel, Google Sheets or Numbers.'],
       ['Your data', 'Everything is stored only on this phone, and nothing is sent anywhere unless you share a backup or export file yourself. Deleting the app or clearing the browser data for this site erases it, so keep a recent backup.'],
     ];
     return h(`<div class="help">${topics.map(([t, b]) => `
@@ -3770,7 +3795,8 @@
   const curHash = () => location.hash || '#/';
   const tabOf = (hash) => /^#\/inventory/.test(hash) ? 'all' : /^#\/reports/.test(hash) ? 'rep' : /^#\/lists/.test(hash) ? 'lst' : /^#\/settings/.test(hash) ? 'set' : 'inv';
   const listSubOf = (hash) => { const m = /^#\/lists(?:\/(locations|owners|team))?$/.exec(hash); return m ? (m[1] || lastList.get()) : null; };
-  const isTabRoot = (hash) => /^(#\/?)?$/.test(hash) || hash === '#/inventory' || hash === '#/reports' || hash === '#/settings' || !!listSubOf(hash);
+  const setSubOf = (hash) => { const m = /^#\/settings(?:\/(app|data))?$/.exec(hash); return m ? (m[1] || lastSet.get()) : null; };
+  const isTabRoot = (hash) => /^(#\/?)?$/.test(hash) || hash === '#/inventory' || hash === '#/reports' || !!setSubOf(hash) || !!listSubOf(hash);
   // forms and the delete screens have their own bottom buttons, so no tab bar there
   const noTabs = (hash) => /^#\/(p\/[^/]+\/new|i\/[^/]+\/edit|inventory\/new|inventory\/[^/]+\/edit|settings\/delete)/.test(hash);
   let slideDir = 0;
@@ -3797,7 +3823,8 @@
       const m = (ss.get('invHash') || '').match(/^#\/(p|i)\/([^/]+)$/);
       if (m && await (m[1] === 'p' ? DB.getProject(m[2]) : DB.getProduct(m[2])).catch(() => null)) target = m[0];
     }
-    if (target === curHash() || (tab === 'lst' && from === 'lst' && listSubOf(curHash()))) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (tab === 'set') target = setHash(lastSet.get());
+    if (target === curHash() || (tab === 'lst' && from === 'lst' && listSubOf(curHash())) || (tab === 'set' && setSubOf(curHash()))) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     slideDir = Math.sign(TABS.indexOf(tab) - TABS.indexOf(from));
     go(target, true);
     reloadIfUpdated();
@@ -3834,6 +3861,11 @@
       const j = LIST_KEYS.indexOf(sub) + (dx < 0 ? 1 : -1);
       if (j >= 0 && j < LIST_KEYS.length) { slideDir = dx < 0 ? 1 : -1; go(listHash(LIST_KEYS[j]), true); return; }
     }
+    const ssub = setSubOf(curHash());
+    if (ssub) {
+      const j = SET_KEYS.indexOf(ssub) + (dx < 0 ? 1 : -1);
+      if (j >= 0 && j < SET_KEYS.length) { slideDir = dx < 0 ? 1 : -1; go(setHash(SET_KEYS[j]), true); return; }
+    }
     const i = TABS.indexOf(tabOf(curHash())) + (dx < 0 ? 1 : -1);
     if (i >= 0 && i < TABS.length) switchTab(TABS[i]);
   }, { passive: true });
@@ -3864,7 +3896,7 @@
       else if (parts[0] === 'lists') node = await viewLists(parts[1]);
       else if (parts[0] === 'settings' && parts[1] === 'delete-items') node = await viewDeleteItems();
       else if (parts[0] === 'settings' && parts[1] === 'delete') node = await viewDeleteProjects();
-      else if (parts[0] === 'settings') node = await viewSettings();
+      else if (parts[0] === 'settings') node = await viewSettings(parts[1]);
       else node = await viewHome();
     } catch (err) {
       console.error(err);
