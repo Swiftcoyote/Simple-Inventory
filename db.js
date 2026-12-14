@@ -1,7 +1,9 @@
 /* Local storage layer (IndexedDB). No server, no sync.
  *
  * Stores
- *   projects  { id, name, locations: [names], owners: [names], createdAt, updatedAt }
+ *   projects  { id, name, locations: [names], owners: [names], createdAt, updatedAt,
+ *               archivedAt (1.31: ISO time the project was archived as finished; missing or
+ *               null = active) }
  *               locations/owners are the names this project uses (added in 1.3; missing =
  *               empty). Since 1.10 they are shown first ("This project") in the pickers;
  *               the full lists are app-wide (meta 'locations' / 'owners').
@@ -153,6 +155,20 @@ const DB = (() => {
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }
   const getProject = (id) => get('projects', id);
+  /** 1.31: archives a finished project (on = true) or brings it back (on = false). Nothing
+   *  else changes: its products and entries stay for Reports and Find activity. */
+  async function setArchived(id, on) {
+    const db = await open();
+    const tx = db.transaction(['projects'], 'readwrite');
+    const s = tx.objectStore('projects');
+    const rec = await reqP(s.get(id));
+    if (!rec) return null;
+    rec.archivedAt = on ? now() : null;
+    rec.updatedAt = now();
+    s.put(rec);
+    await done(tx);
+    return rec;
+  }
   /** { [project id]: name } (1.30: History names the other project of a move between projects). */
   const projectNames = async () => Object.fromEntries((await getAll('projects')).map(p => [p.id, p.name]));
 
@@ -874,7 +890,7 @@ const DB = (() => {
   }
 
   return {
-    open, listProjects, getProject, saveProject, deleteProject, deleteProjects, deleteProducts, deleteAll,
+    open, listProjects, getProject, setArchived, saveProject, deleteProject, deleteProjects, deleteProducts, deleteAll,
     listProducts, getProduct, saveProduct, deleteProduct,
     listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
     bucketsOf, firstNewDip, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,

@@ -457,7 +457,7 @@
     const xEdit = !!entry && entry.kind === 'xout';
     const [notes, project, moves, people, projects, inv] = await Promise.all([
       DB.recentNotes(product.projectId).catch(() => []), DB.getProject(product.projectId), DB.listMovements(product.id), DB.listPeople(),
-      entry && !xEdit ? [] : DB.listProjects(), entry && !xEdit ? null : inventoryItems(),
+      entry && !xEdit ? [] : DB.listProjects(), entry && !xEdit ? null : inventoryItems({ withArchived: xEdit }),
     ]);
     const today = toDateInput();
     const base = bucketsWithout(moves, entry);
@@ -478,7 +478,7 @@
       targets = [{ project: c?.project || { id: entry.peerProjectId, name: otherProj(entry) }, product: c?.product || null, moves: c?.moves || [],
         base: bucketsWithout(c?.moves || [], peer) }];
     } else if (!entry) {
-      for (const pr of projects.filter(x => x.id !== product.projectId)) {
+      for (const pr of projects.filter(x => x.id !== product.projectId && !x.archivedAt)) {
         const c = copyIn(pr.id);
         targets.push({ project: pr, product: c?.product || null, moves: c?.moves || [], base: DB.bucketsOf(c?.moves || []) });
       }
@@ -867,7 +867,7 @@
   /** 1.23: link a scanned barcode to a product you already have, and to its copies in other
    *  projects (same part number). Returns { taken: name } if another product already has it. */
   async function linkBarcode(product, code) {
-    const { items } = await inventoryItems();
+    const { items } = await inventoryItems({ withArchived: true });
     const key = invKey(product);
     const rows = items.flatMap(i => i.rows);
     const other = rows.find(r => sameBarcode(r.product.barcode, code) && invKey(r.product) !== key);
@@ -1202,7 +1202,9 @@
   // ---------- views ----------
   async function viewHome() {
     setChrome({ title: 'Projects' });
-    const projects = await DB.listProjects();
+    const all = await DB.listProjects();
+    const projects = all.filter(p => !p.archivedAt);   // 1.31: archived ones have their own page
+    const nArch = all.length - projects.length;
     const frag = h(`<div>
       ${backupBannerHtml(projects.length > 0)}
       ${projects.length ? `<div class="list">${projects.map(p => `
@@ -1214,6 +1216,11 @@
           ${ICON.chev}
         </a>`).join('')}</div>`
       : `<div class="empty">${ICON.box}<b>No projects yet</b>Create a project to start tracking its inventory.</div>`}
+      ${nArch ? `<a class="card row arch-row" href="#/archived">
+          <div class="proj-icon arch">${ICON.box}</div>
+          <div class="grow"><div class="t">Archived projects</div><div class="s">${plural(nArch, 'finished project')} · hidden from the app</div></div>
+          ${ICON.chev}
+        </a>` : ''}
       <button class="fab" id="newProj" aria-label="New project">${ICON.plus}<span class="fab-txt">New project</span></button>
     </div>`);
     frag.getElementById('newProj').onclick = async () => {
@@ -1238,8 +1245,9 @@
   async function viewProject(id) {
     const project = await DB.getProject(id);
     if (!project) return notFound();
+    const arch = !!project.archivedAt;   // 1.31: look-only, with an Unarchive banner
     setChrome({
-      title: project.name, back: '#/',
+      title: project.name, back: arch ? '#/archived' : '#/',
       menu: () => menuSheet(project.name, [
         { label: 'Reports', run: () => { repState.proj = id; repState.prod = ALL; saveRep(); go('#/reports', true); } },
         { label: 'Product owners for this project', run: async () => {
@@ -1252,6 +1260,9 @@
           const name = await textSheet('Rename project', { value: project.name });
           if (name) { await DB.saveProject({ id, name }); render(); }
         } },
+        arch ? { label: 'Unarchive project', run: async () => {
+          await DB.setArchived(id, false); toast(`${project.name} is back in Projects`); render();
+        } } : { label: 'Archive project (finished)', run: () => archiveProject(project) },
         { label: 'Delete project', danger: true, run: async () => {
           if (await confirmSheet('Delete project?', `"${project.name}" and all its products and history will be deleted from this phone. A safety copy is kept, so you can undo this from Settings › Your data.`)) {
             await DB.deleteProject(id); goBack('#/');
@@ -1261,7 +1272,8 @@
       ]),
     });
     const [products, { rows: stock }] = await Promise.all([DB.listProducts(id), DB.stockRows()]);
-    const lowCount = products.filter(DB.isLow).length;
+    const isLow = (p) => !arch && DB.isLow(p);
+    const lowCount = products.filter(isLow).length;
     if (!lowCount) lowOnly = false;
     if (projFilt.id !== id) projFilt = { ...PROJ_FILT, id };
     const st = projFilt;
@@ -1279,6 +1291,7 @@
       <select class="input" name="${name}"><option value="${ALL}" ${cur === ALL ? 'selected' : ''}>All</option>${inner}</select></label>`;
 
     const frag = h(`<div>
+      ${arch ? archivedBannerHtml(project) : ''}
       ${products.length ? `
         <div class="search-wrap two"><input class="search" type="search" placeholder="Search part #, description" value="${esc(searchTerm)}" autocomplete="off" enterkeyhint="search">
           ${filtBtnHtml(nFilters(), st.open)}
@@ -1300,8 +1313,8 @@
           ${viewSwitchHtml()}
         </div>
         <div class="list" id="plist"></div>`
-      : `<div class="empty">${ICON.camera}<b>No products yet</b>Tap <i>Add inventory</i> to snap a photo and record a part.</div>`}
-      <button class="fab" id="newProd" aria-label="Add inventory">${ICON.plus}<span class="fab-txt">Add inventory</span></button>
+      : `<div class="empty">${ICON.camera}<b>No products yet</b>${arch ? 'This project had no products.' : 'Tap <i>Add inventory</i> to snap a photo and record a part.'}</div>`}
+      ${arch ? '' : `<button class="fab" id="newProd" aria-label="Add inventory">${ICON.plus}<span class="fab-txt">Add inventory</span></button>`}
     </div>`);
 
     const list = frag.getElementById('plist');
@@ -1311,7 +1324,7 @@
       const placed = st.loc === ALL && st.own === ALL;
       const placeOk = (b) => (st.loc === ALL || b.location === st.loc) && (st.own === ALL || b.owner === st.own);
       let shown = q ? products.filter(p => `${p.partNumber} ${p.description}`.toLowerCase().includes(q)) : products;
-      if (lowOnly) shown = shown.filter(DB.isLow);
+      if (lowOnly) shown = shown.filter(isLow);
       shown = shown.map(p => ({ p, qty: placed ? p.stock : (places[p.id] || []).filter(placeOk).reduce((a, b) => a + b.qty, 0) }))
         .filter(x => placed || (places[x.p.id] || []).some(placeOk));
       shown.sort(listSort(st.sort, x => x.p.partNumber || x.p.description, x => x.p.description || x.p.partNumber));
@@ -1320,7 +1333,7 @@
       const view = listView();
       list.className = `list view-${view}`;
       list.replaceChildren(h(shown.length ? shown.map(({ p, qty }) => productItemHtml({ href: `#/i/${p.id}`, peek: p.id, photo: p.photo, pn: p.partNumber,
-          low: DB.isLow(p), desc: p.description, qty, unit: placed ? 'in stock' : 'there', lowCls: DB.isLow(p) ? 'low' : '' }, view)).join('')
+          low: isLow(p), desc: p.description, qty, unit: placed ? 'in stock' : 'there', lowCls: isLow(p) ? 'low' : '' }, view)).join('')
         : `<div class="empty">${q || nFilters() ? `No products match${q ? ` “${esc(searchTerm)}”` : ''}${lowOnly ? ' in low stock' : ''}${nFilters() ? ' with these filters' : ''}.` : 'No low-stock products.'}</div>`));
     };
     const sumEl = frag.getElementById('projSum');
@@ -1339,13 +1352,16 @@
       if (hit.length === 1) return go(`#/i/${hit[0].id}`);
       const bcNew = mode === 'code' && isStoreBarcode(v);
       if (!bcNew || hit.length) { searchTerm = s.value = v; lowOnly = false; drawList(); }
+      if (!hit.length && arch) return toast(`${v} isn't in this project`);
       if (!hit.length) menuSheet(bcNew ? `Barcode ${v} isn't in this project` : `${v} isn't in this project`, [
         { label: bcNew ? 'Add inventory with this barcode' : `Add inventory with ${v}`, run: () => { scanPrefill = bcNew ? { barcode: v } : { pn: v }; go(`#/p/${id}/new`); } },
       ], bcNew ? 'Already have this product? Open it, tap + Add, then Scan its barcode. It will be linked from then on.' : '');
     }, { title: 'Scan to find' });
     const lo = frag.getElementById('lowOnly');
     if (lo) lo.onclick = () => { lowOnly = !lowOnly; lo.classList.toggle('on', lowOnly); lo.setAttribute('aria-pressed', lowOnly); drawList(); };
-    frag.getElementById('newProd').onclick = () => go(`#/p/${id}/new`);
+    const np = frag.getElementById('newProd');
+    if (np) np.onclick = () => go(`#/p/${id}/new`);
+    wireArchivedBanner(frag, project);
     return frag;
   }
 
@@ -1353,7 +1369,7 @@
    *  starts with a Project dropdown) or Edit product. allKey (1.14): edit every project's
    *  copy of an Inventory tab item at once (part number, description, photos). */
   async function viewProductForm(projectId, productId, fromInv = false, allKey = null) {
-    const [projects, people, { items }] = await Promise.all([DB.listProjects(), DB.listPeople(), inventoryItems()]);
+    const [allProjects, people, { items }] = await Promise.all([DB.listProjects(), DB.listPeople(), inventoryItems()]);
     const notesFor = (pid) => pid ? DB.recentNotes(pid).catch(() => []) : Promise.resolve([]);
     const today = toDateInput();
     const allItem = allKey ? items.find(i => i.key === allKey) : null;
@@ -1363,6 +1379,10 @@
     const existing = productId ? await DB.getProduct(productId) : null;
     if (productId && !existing) return notFound();
     projectId = projectId || existing?.projectId || null;
+    // 1.31: archived projects can't take new stock (editing a product already in one is fine)
+    const archivedHere = allProjects.find(p => p.id === projectId && p.archivedAt);
+    if (archivedHere && !existing) return archivedBlock(archivedHere);
+    const projects = allProjects.filter(p => !p.archivedAt || p.id === existing?.projectId);
     projects.sort((a, b) => natCmp(a.name, b.name));
     if (fromInv && !projectId) {
       const remembered = ss.get('invLastProj');
@@ -1881,6 +1901,7 @@
     const msg = r.kind === 'move' ? `Moved ${N(r.qty)} to ${placeLabel(r.toLocation, r.toOwner)}${pName ? ` in ${pName}` : ''}`
       : `${r.delta > 0 ? 'Added' : 'Removed'} ${N(Math.abs(r.delta))}${pName ? ` ${r.delta > 0 ? 'to' : 'from'} ${pName}` : ''} · ${N(after.stock)}${there}`;
     const lowNote = lowStockAt !== undefined ? (lowStockAt == null ? ' · Warning off' : ` · Warns at ${lowStockAt}`) : '';
+    if (r.delta < 0 && await offerArchiveIfEmpty(target.projectId)) return;   // 1.31
     toast(msg + lowNote + (DB.isLow(after) && r.delta < 0 ? ' · Low stock' : ''), [
       { label: 'Undo', run: async () => {
         await DB.deleteMovement(movement.id);
@@ -1899,6 +1920,7 @@
     render();
     if (!res.movement) return;
     const fromName = PNAME[src.projectId] || 'this project';
+    if (await offerArchiveIfEmpty(src.projectId)) return;   // 1.31
     toast(`Moved ${N(r.qty)} to ${toName} · ${N(res.product.stock)} left in ${fromName}`, [
       { label: 'Undo', run: async () => {
         try {
@@ -1973,13 +1995,16 @@
     const [project, moves, { items }] = await Promise.all([DB.getProject(p.projectId), DB.listMovements(id), inventoryItems()]);
     const item = items.find(i => i.key === invKey(p));
     const others = item ? item.rows.length - 1 : 0;
+    const arch = !!project?.archivedAt;   // 1.31: look-only
     setChrome({
       title: project?.name || 'Product', back: `#/p/${p.projectId}`,
       menu: () => menuSheet(productName(p), [
         { label: 'Edit product and photos', run: () => go(`#/i/${id}/edit`) },
         ...(item ? [{ label: 'See in all projects', run: () => go(`#/inventory/${encodeURIComponent(item.key)}`, true) }] : []),
-        { label: 'Low-stock warning', run: () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]) },
-        { label: 'Correct stock count', run: () => correctCount(p) },
+        ...(arch ? [] : [
+          { label: 'Low-stock warning', run: () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]) },
+          { label: 'Correct stock count', run: () => correctCount(p) },
+        ]),
         { label: 'Delete product', danger: true, run: async () => {
           if (await deleteProductAsk(p)) goBack(`#/p/${p.projectId}`);
         } },
@@ -1990,10 +2015,11 @@
     let bal = p.stock;
     const rows = moves.map(m => { const after = bal; bal -= m.delta; return { m, before: bal, after }; });
     const places = DB.bucketsOf(moves).filter(b => b.qty !== 0);
-    const low = DB.isLow(p);
+    const low = !arch && DB.isLow(p);
     const photos = productPhotos(p);
 
     const frag = h(`<div>
+      ${arch ? archivedBannerHtml(project, true) : ''}
       <div class="prod-title"><h2>${esc(p.partNumber || p.description || 'Untitled')}</h2>${p.partNumber && p.description ? `<p>${esc(p.description)}</p>` : ''}</div>
       ${galleryHtml(photos)}
       <div class="card stockbox-wrap ${low ? 'is-low' : ''}">
@@ -2003,9 +2029,9 @@
           <div class="big ${p.stock ? '' : 'zero'} ${low ? 'low' : ''}">${N(p.stock)}</div>
         </div>
         ${places.length ? placeTableHtml(places) : `<div class="ptable-empty">None in stock here.</div>`}
-        ${lowRowHtml(p.lowStockAt != null ? `At ${N(p.lowStockAt)} or less` : 'Off')}
+        ${arch ? '' : lowRowHtml(p.lowStockAt != null ? `At ${N(p.lowStockAt)} or less` : 'Off')}
       </div>
-      ${actionsHtml(p.stock > 0)}
+      ${arch ? '' : actionsHtml(p.stock > 0)}
       ${others > 0 ? `<a class="card row all-link" href="#/inventory/${encodeURIComponent(item.key)}">
         <div class="grow"><div class="t">In all projects: ${N(item.total)}</div><div class="s">Also in ${plural(others, 'other project')}</div></div>${ICON.chev}</a>` : ''}
       <h2 class="section">History</h2>
@@ -2018,6 +2044,7 @@
 
     wireGallery(frag, photos);
     frag.querySelectorAll('[data-act]').forEach(b => b.onclick = () => stockAction(b.dataset.act, p));
+    if (arch) { wireArchivedBanner(frag, project); return frag; }
     if (pendingAdd === id) { pendingAdd = null; setTimeout(() => stockAction('in', p), 150); }
     frag.querySelector('[data-a=low]').onclick = () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]);
     frag.querySelectorAll('.hist li').forEach(li => li.onclick = () => {
@@ -2034,8 +2061,11 @@
   const invState = { q: '', proj: '__all', loc: '__all', own: '__all', low: false, sort: 'pn' };
   const natCmp = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
 
-  async function inventoryItems() {
+  /** 1.31: archived projects are left out unless withArchived (editing a move between
+   *  projects whose other half is in an archived project). */
+  async function inventoryItems({ withArchived = false } = {}) {
     const data = await DB.exportAll();
+    if (!withArchived) data.projects = data.projects.filter(p => !p.archivedAt);
     const projById = Object.fromEntries(data.projects.map(p => [p.id, p]));
     const movesBy = {};
     for (const m of data.movements) (movesBy[m.productId] || (movesBy[m.productId] = [])).push(m);
@@ -2175,7 +2205,8 @@
   /** One product across every project (1.11): photos, total, then each project with its
    *  storage locations, product owners and quantities, and the latest activity. */
   async function viewInventoryItem(key) {
-    const [{ items }, projects] = await Promise.all([inventoryItems(), DB.listProjects()]);
+    const [{ items }, allProjects] = await Promise.all([inventoryItems(), DB.listProjects()]);
+    const projects = allProjects.filter(p => !p.archivedAt);
     const it = items.find(i => i.key === key);
     if (!it) return notFound();
     // ⋮ menu (1.14): the same options as inside a project. With more than one project,
@@ -2286,9 +2317,14 @@
       `<a href="${listHash(k)}" data-sub="${k}" class="${k === cur ? 'on' : ''}" ${k === cur ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
   }
 
+  /** 1.31: stock right now in projects that aren't archived. */
+  const activeStock = async () => {
+    const { rows, projects } = await DB.stockRows();
+    return { rows: rows.filter(r => !r.project.archivedAt), projects: projects.filter(p => !p.archivedAt) };
+  };
   /** How each name is used: projects that use it and units stored there right now. */
   async function nameUsage(kind) {
-    const { rows, projects } = await DB.stockRows();
+    const { rows, projects } = await activeStock();
     const key = kind === 'locations' ? 'location' : 'owner';
     const use = {};
     const u = (n) => use[n] || (use[n] = { projects: new Set(), units: 0 });
@@ -2437,7 +2473,7 @@
   async function viewListItem(kind, name) {
     const word = LIST_WORD[kind];
     const isLoc = kind === 'locations';
-    const [{ rows }, allPhotos, projects] = await Promise.all([DB.stockRows(), isLoc ? DB.listLocPhotos() : {}, DB.listProjects()]);
+    const [{ rows, projects }, allPhotos] = await Promise.all([activeStock(), isLoc ? DB.listLocPhotos() : {}]);
     const photos = allPhotos[name] || [];
     const key = isLoc ? 'location' : 'owner', other = isLoc ? 'owner' : 'location';
     const here = rows.filter(r => r[key] === name);
@@ -2972,7 +3008,7 @@
       <div class="list">${projects.map(p => `
         <label class="card row check-row">
           <input type="checkbox" class="check" value="${esc(p.id)}">
-          <div class="grow"><div class="t">${esc(p.name)}</div>
+          <div class="grow"><div class="t">${esc(p.name)}${p.archivedAt ? ' <span class="tag">archived</span>' : ''}</div>
             <div class="s">${plural(p.items, 'product')} · ${plural(p.units, 'unit')} in stock</div></div>
         </label>`).join('')}</div>
       <div class="del-bar"><button class="btn out wide" data-a="del" disabled>Delete selected</button></div>
@@ -3007,7 +3043,7 @@
       <p class="desc">Tick the products to delete. Their photos and History go with them. The projects and the Lists stay.</p>
       <div class="sel-bar"><span data-a="count">None selected</span></div>
       ${groups.map(({ p, items }) => `<div class="del-group" data-p="${esc(p.id)}">
-        <div class="sel-bar group-head"><h2 class="section">${esc(p.name)}</h2><button type="button" class="link-btn" data-a="grp">Select all</button></div>
+        <div class="sel-bar group-head"><h2 class="section">${esc(p.name)}${p.archivedAt ? ' (archived)' : ''}</h2><button type="button" class="link-btn" data-a="grp">Select all</button></div>
         <div class="list">${items.map(it => `
           <label class="card row check-row">
             <input type="checkbox" class="check" value="${esc(it.id)}">
@@ -3206,8 +3242,8 @@
       <form>
         <label class="field"><span>Project</span>
           <select class="input" name="proj">
-            <option value="">All projects</option>
-            ${projects.map(p => `<option value="${esc(p.id)}" ${p.id === projectId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            <option value="">${projects.some(p => p.archivedAt) ? 'All projects (with archived)' : 'All projects'}</option>
+            ${projOptionsHtml(projects, projectId)}
           </select></label>
         <div class="field"><span>What to export</span>
           <label class="radio"><input type="radio" name="which" value="both" checked><span><b>Stock and History</b> (2 files)</span></label>
@@ -3328,7 +3364,8 @@
   async function buildReport(st) {
     const data = await DB.exportAll();
     const nat = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
-    const projects = data.projects.filter(p => !st.proj || p.id === st.proj);
+    // 1.31: All projects leaves archived projects out; pick one to report on it
+    const projects = data.projects.filter(p => st.proj ? p.id === st.proj : !p.archivedAt);
     const pName = Object.fromEntries(projects.map(p => [p.id, p.name]));
     const allProducts = data.products.filter(p => pName[p.projectId] != null)
       .sort((a, b) => nat(pName[a.projectId], pName[b.projectId]) || nat(a.partNumber, b.partNumber) || nat(a.description, b.description));
@@ -3644,7 +3681,7 @@
       <form class="card rfilters no-print" autocomplete="off">
         <label class="field"><span>Project</span>
           <select class="input" name="proj"><option value="">All projects</option>
-            ${projects.map(p => `<option value="${esc(p.id)}" ${p.id === st.proj ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            ${projOptionsHtml(projects, st.proj)}
           </select></label>
         <div class="field"><span>Dates</span>
           <select class="input period-sel" data-period aria-label="Dates">${PERIODS.map(([k, l]) => `<option value="${k}" ${st.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -3813,6 +3850,7 @@
     const data = await DB.exportAll();
     const nat = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
     const pName = Object.fromEntries(data.projects.map(p => [p.id, p.name]));
+    const archived = new Set(data.projects.filter(p => p.archivedAt).map(p => p.id));
     const pById = Object.fromEntries(data.products.map(p => [p.id, p]));
     const lists = { locations: new Set(), owners: new Set(), people: new Set(data.people || []) };
     for (const p of data.projects) { (p.locations || []).forEach(n => lists.locations.add(n)); (p.owners || []).forEach(n => lists.owners.add(n)); }
@@ -3830,6 +3868,7 @@
       const p = pById[m.productId];
       if (!p || pName[m.projectId] == null) continue;
       if (st.proj && m.projectId !== st.proj) continue;
+      if (!st.proj && archived.has(m.projectId)) continue;   // 1.31
       if (st.prod !== ALL && invKey(p) !== st.prod) continue;
       if (st.who !== ALL && (m.person || '') !== st.who) continue;
       const d = toDateInput(new Date(m.at));
@@ -3885,7 +3924,7 @@
         ${sel('loc', 'Storage Location', opts(r.lists.locations, st.loc), st.loc)}
         <label class="field"><span>Project</span>
           <select class="input" name="proj"><option value="">All projects</option>
-            ${r.projects.map(p => `<option value="${esc(p.id)}" ${p.id === st.proj ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            ${projOptionsHtml(r.projects, st.proj)}
           </select></label>
         <div class="field"><span>Dates</span>
           <select class="input" name="period" aria-label="Dates">${ACT_PERIODS.map(([k, l]) => `<option value="${k}" ${st.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -4306,7 +4345,16 @@
         `Those owners show first when you add stock in the project. If there is only one, it is filled in for you.`,
         `A project shows a red <b>n low</b> when some of its products are low. Tap it to open the project with only those products showing.`,
         `Inside a project, tap the <b>Filters</b> button in the search box to show one storage location or product owner, or to sort the list.`,
-        `Open a project and tap <b>⋮</b> for: <b>Reports</b> (with this project picked), <b>Product owners for this project</b>, <b>Storage locations and product owners</b> (opens the Lists tab), <b>Export to spreadsheet (CSV)</b>, <b>Rename project</b> and <b>Delete project</b>.`]],
+        `Open a project and tap <b>⋮</b> for: <b>Reports</b> (with this project picked), <b>Product owners for this project</b>, <b>Storage locations and product owners</b> (opens the Lists tab), <b>Export to spreadsheet (CSV)</b>, <b>Rename project</b>, <b>Archive project (finished)</b> and <b>Delete project</b>.`]],
+      ['Finished projects (archive)', [
+        `When a job is done, open the project, tap <b>⋮</b> › <b>Archive project (finished)</b>, then <b>Archive</b>.`,
+        `Stock still there? The app tells you how many units are left. Move them to your next job first: open each product, tap <b>⇄ Move</b> and pick the <b>Project</b> under Move to.`,
+        `When the last unit leaves a project, the app asks if you want to archive it. Tap <b>Not now</b> to keep it.`,
+        `An archived project is hidden from Projects, the Inventory tab, the Add inventory and Move project lists, low-stock counts and the Lists tab totals. Nothing is deleted.`,
+        `<b>See them:</b> at the bottom of the Projects tab, tap <b>Archived projects</b>. An archived project is look-only.`,
+        `<b>Bring one back:</b> open it and tap <b>Unarchive</b> (or <b>⋮</b> › <b>Unarchive project</b>).`,
+        `<b>Reports</b> and <b>Find activity</b> list archived projects under <b>Archived</b> at the bottom of the Project list. <b>All projects</b> leaves them out.`,
+        `Backups and <b>Export to spreadsheet</b> keep them. Export's <b>All projects (with archived)</b> includes them.`]],
       ['Adding inventory', [
         `Tap <b>Add inventory</b> on the <b>Inventory</b> tab, or inside a project. While you scroll down, the button shrinks to a round <b>+</b>.`,
         `From the Inventory tab, pick the <b>Project</b> first.`,
@@ -4465,6 +4513,88 @@
       });
   }
 
+  // ---------- archived projects (1.31) ----------
+  const archDay = (iso) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  function archivedBannerHtml(project, small = false) {
+    return `<div class="card banner arch-banner">
+      <div class="grow"><b>Archived ${esc(archDay(project.archivedAt))}</b><br>${small ? 'This project is finished. Look-only.' : 'Look-only.'} Unarchive to add, remove or move stock.</div>
+      <button type="button" class="btn primary" data-a="unarchive">Unarchive</button></div>`;
+  }
+  function wireArchivedBanner(frag, project) {
+    const b = frag.querySelector('[data-a=unarchive]');
+    if (b) b.onclick = async () => {
+      await DB.setArchived(project.id, false);
+      toast(`${project.name} is back in Projects`);
+      render();
+    };
+  }
+  function archivedBlock(project) {
+    setChrome({ title: project.name, back: `#/p/${project.id}` });
+    const frag = h(`<div>${archivedBannerHtml(project)}</div>`);
+    wireArchivedBanner(frag, project);
+    return frag;
+  }
+  /** Asks, then archives. Warns when stock is still in the project. */
+  async function archiveProject(project, { offered = false } = {}) {
+    const products = await DB.listProducts(project.id);
+    const units = products.reduce((a, p) => a + p.stock, 0);
+    const withStock = products.filter(p => p.stock > 0).length;
+    const ok = await new Promise((resolve) => {
+      sheet(`<h3>${offered ? `All stock in ${esc(project.name)} is used up` : `Archive ${esc(project.name)}?`}</h3>
+        <p class="desc">${offered ? 'Is this project finished? Archiving hides it from Projects, the Inventory tab and the project lists. Its History stays for Reports. You can unarchive it any time.'
+          : 'It will be hidden from Projects, the Inventory tab, the Add inventory and Move pickers, and low-stock counts. Its products and History stay, and it still shows in Reports and Find activity. You can unarchive it any time.'}</p>
+        ${units ? `<div class="card banner arch-warn"><b>${plural(units, 'unit')} ${units === 1 ? 'is' : 'are'} still in stock here</b> (${plural(withStock, 'product')}). To keep using ${units === 1 ? 'it' : 'them'}, move ${units === 1 ? 'it' : 'them'} to another project first (product page › Move › Project).</div>` : ''}
+        <div class="actions"><button class="btn" data-a="no">${offered ? 'Not now' : 'Cancel'}</button><button class="btn primary" data-a="ok">Archive</button></div>`,
+        (el, close) => {
+          el.querySelector('[data-a=no]').onclick = () => { close(); resolve(false); };
+          el.querySelector('[data-a=ok]').onclick = () => { close(); resolve(true); };
+        });
+    });
+    if (!ok) return false;
+    await DB.setArchived(project.id, true);
+    // from the project's own page go to Projects; otherwise stay (the page shows it's archived)
+    if (curHash() === `#/p/${project.id}` || !offered) go('#/', true); else render();
+    toast(`${project.name} archived`, [{ label: 'Undo', run: async () => { await DB.setArchived(project.id, false); render(); } }]);
+    return true;
+  }
+  /** After stock leaves a project: when nothing is left in it, offer to archive it.
+   *  Resolves true when the user archived it. */
+  async function offerArchiveIfEmpty(projectId) {
+    const project = await DB.getProject(projectId);
+    if (!project || project.archivedAt) return false;
+    const products = await DB.listProducts(projectId);
+    if (!products.length || products.some(p => p.stock > 0)) return false;
+    return archiveProject(project, { offered: true });
+  }
+
+  /** Project <option>s for Reports, Find activity and Export: active projects first, then
+   *  archived ones under an "Archived" group. */
+  function projOptionsHtml(projects, cur) {
+    const opt = (p) => `<option value="${esc(p.id)}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}</option>`;
+    const sorted = projects.slice().sort((a, b) => natCmp(a.name, b.name));
+    const arch = sorted.filter(p => p.archivedAt);
+    return sorted.filter(p => !p.archivedAt).map(opt).join('') +
+      (arch.length ? `<optgroup label="Archived">${arch.map(opt).join('')}</optgroup>` : '');
+  }
+
+  function viewArchived() {
+    return (async () => {
+      setChrome({ title: 'Archived projects', back: '#/' });
+      const projects = (await DB.listProjects()).filter(p => p.archivedAt);
+      return h(`<div>
+        <p class="page-desc">Finished projects. Their History stays for Reports and Find activity. Open one to look back or unarchive it.</p>
+        ${projects.length ? `<div class="list">${projects.map(p => `
+          <a class="card row" href="#/p/${p.id}">
+            <div class="proj-icon arch">${esc((p.name.trim()[0] || '?').toUpperCase())}</div>
+            <div class="grow"><div class="t wrap2">${esc(p.name)}</div>
+              <div class="s">${plural(p.items, 'product')} · ${plural(p.units, 'unit')} in stock<br>Archived ${esc(archDay(p.archivedAt))}</div></div>
+            ${ICON.chev}
+          </a>`).join('')}</div>`
+        : `<div class="empty">${ICON.box}<b>No archived projects</b>Archive a finished project from its ⋮ menu.</div>`}
+      </div>`);
+    })();
+  }
+
   function notFound() {
     setChrome({ title: 'Not found', back: '#/' });
     return h(`<div class="empty"><b>Nothing here</b>This item may have been deleted.</div>`);
@@ -4591,6 +4721,7 @@
       if (parts[0] === 'p' && parts[2] === 'new') node = await viewProductForm(parts[1]);
       else if (parts[0] === 'p' && parts[2] === 'places') node = await viewLists('locations'); // before 1.10
       else if (parts[0] === 'p' && parts[1]) node = await viewProject(parts[1]);
+      else if (parts[0] === 'archived') node = await viewArchived();
       else if (parts[0] === 'i' && parts[2] === 'edit') node = await viewProductForm(null, parts[1]);
       else if (parts[0] === 'i' && parts[1]) node = await viewProduct(parts[1]);
       else if (parts[0] === 'settings' && parts[1] === 'new') node = viewWhatsNew();
