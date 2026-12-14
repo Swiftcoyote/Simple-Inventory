@@ -872,3 +872,5 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .stbl.soh .kv span { color: var(--muted); }
 .stbl.soh .kv b { font-variant-numeric: tabular-nums; }
 .stbl.soh .kv b.warn { color: var(--out); }
+.key-list { list-style: none; padding: 0; margin: 8px 2px 0; }
+.key-list li { padding: 2px 0; }

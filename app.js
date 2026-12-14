@@ -3423,8 +3423,15 @@
           ].join('');
           return `<tr class="tap" data-go="${goTo}">${pCell(o.product, sub + (lines ? `<div class="kvs">${lines}</div>` : ''))}</tr>`;
         }).join('')}</tbody></table></div>
-        ${cE && r.simple.some(o => o.low) ? `<p class="hint">⚠ = at or below its low-stock warning${many ? ' in that project' : ''}.</p>` : ''}
-        ${cL || cR ? `<p class="hint">${cL ? 'Low at = the low-stock warning number. ' : ''}${cR ? `Left before low = in stock minus Low at${many ? ', for the project closest to its warning' : ''}; 0 or less is in red. ` : ''}– = no warning set.</p>` : ''}`
+        ${(() => {   // 1.28: each meaning on its own line
+          const notes = [
+            cE && r.simple.some(o => o.low) ? `<b>⚠</b> = at or below its low-stock warning${many ? ' in that project' : ''}.` : '',
+            cL ? '<b>Low at</b> = the low-stock warning number.' : '',
+            cR ? `<b>Left before low</b> = in stock minus Low at${many ? ', for the project closest to its warning' : ''}. 0 or less is in red.` : '',
+            cL || cR ? '<b>–</b> = no warning set.' : '',
+          ].filter(Boolean);
+          return notes.length ? `<ul class="hint key-list">${notes.map(n => `<li>${n}</li>`).join('')}</ul>` : '';
+        })()}`
         : `<div class="card banner">Nothing was added, used or in stock for these dates.</div>`}`;
     const monthlyHtml = () => {
       if (!r.used.length) return `<h2 class="section">Used each month</h2><div class="card banner">Nothing was used in these dates.</div>`;
