@@ -4,6 +4,21 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.26', build: 29, date: '2026-12-14',
+    title: 'Find activity',
+    changes: [
+      'New Find activity screen: search what was added, removed or moved, in every project. Tap Reports, then Find activity at the top.',
+      'Tap the What happened buttons to pick Added, Removed, Moved out, Moved in or Count fixes. Removed and Moved out start switched on, so you see what was taken.',
+      'Pick a Storage Location (for example the Office), a Project and Dates. Dates start on Today. More filters has Product Owner, Team Member and Product.',
+      'Type in the Search box to find a part number, description or note.',
+      'The results show the total taken, a By product table and every entry grouped by day. Tap an entry to open the product.',
+      'Send it to the office with Print / save PDF or Share spreadsheet. Tap Preview to see the page first.',
+      'Each storage location and product owner page (on the Lists tab) has a See what came in and went out button.',
+      'On an Inventory tab product page, See all in Reports is now See all activity.',
+      'Find activity remembers your last search. Tap Start over to clear it.',
+    ],
+  },
+  {
     version: '1.25', build: 28, date: '2026-12-14',
     title: 'Tidier screens',
     changes: [
