@@ -4,6 +4,17 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.31', build: 34, date: '2026-12-14',
+    title: 'Archive finished projects',
+    changes: [
+      'When a job is done, open the project and tap ⋮ › Archive project (finished). If stock is still there, the app tells you how many units, so you can move them to your next job first.',
+      'Archived projects are hidden from Projects, the Inventory tab, the Add inventory and Move project lists, low-stock counts and the Lists tab totals. Nothing is deleted.',
+      'When the last unit leaves a project, the app asks if you want to archive it.',
+      'Find them at the bottom of the Projects tab under Archived projects. An archived project is look-only, with an Unarchive button to bring it back.',
+      'Reports and Find activity list archived projects under Archived at the bottom of the Project list. All projects leaves them out.',
+    ],
+  },
+  {
     version: '1.30', build: 33, date: '2026-12-14',
     title: 'Move stock to another project',
     changes: [

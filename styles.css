@@ -876,3 +876,12 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .stbl.soh .kv b.warn { color: var(--out); }
 .key-list { list-style: none; padding: 0; margin: 8px 2px 0; }
 .key-list li { padding: 2px 0; }
+
+/* 1.31 archived projects */
+.arch-row { margin-top: 14px; background: transparent; box-shadow: none; border-style: dashed; }
+.proj-icon.arch { background: var(--line); color: var(--muted); }
+.proj-icon.arch svg { width: 22px; height: 22px; }
+.page-desc { margin: 4px 2px 12px; color: var(--muted); font-size: 14px; }
+.arch-banner { display: flex; gap: 10px; align-items: center; }
+.arch-banner .btn { flex: none; width: auto; padding: 0 14px; }
+.arch-warn { border-color: color-mix(in srgb, var(--out) 45%, var(--line)); }

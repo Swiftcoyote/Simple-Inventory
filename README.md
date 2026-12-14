@@ -71,6 +71,12 @@ A phone-first inventory tracker that works offline and installs to your home scr
   warning off). Each half has `peerId`, `peerProductId`, `peerProjectId`, `peerLocation`, `peerOwner`.
   Edit, Delete and Undo change both halves; the back-date check runs on both products. Reports count them
   as moved out / moved in, not added or used.
+- **Archive finished projects** (1.31): `project.archivedAt` (ISO time, missing/null = active), set from the
+  project's ⋮ menu or offered when the last unit leaves a project. Archived projects are left out of the
+  Projects list, the Inventory tab (`inventoryItems()`), the Add inventory and Move project pickers, low-stock
+  counts and Lists stock; "Archived projects" (`#/archived`) lists them. Their pages are look-only with an
+  Unarchive banner. Reports, Find activity and Export put them under an "Archived" group; Reports' and Find
+  activity's "All projects" leave them out. Backup/restore keep the field.
 - **Lists tab** (1.10): swipeable Storage Locations / Product Owners / Team Members. A location or owner
   opens a page with what's stored/owned there in every project, ⋮ Rename/Remove (renames every project
   and History). Locations have any number of named photos (`meta` 'locPhotos', in backups).
