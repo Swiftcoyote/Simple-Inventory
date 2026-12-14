@@ -405,7 +405,7 @@
             if (n < 1) { toast('Enter a quantity of 1 or more'); f.elements.qty.focus(); return; }
             if (isOut) {
               const here = qtyAt(base, pl.location, pl.owner);
-              if (n > here) { toast(`Only ${here} at ${placeLabel(pl.location, pl.owner)}`); f.elements.qty.value = Math.max(1, here); draw(); return; }
+              if (n > here) { toast(`Only ${N(here)} at ${placeLabel(pl.location, pl.owner)}`); f.elements.qty.value = Math.max(1, here); draw(); return; }
             }
             let lowStockAt;            // undefined = unchanged
             if (f.elements.lowStockAt) {
@@ -502,7 +502,7 @@
             if (person == null) { toast(WHO_MSG); return; }
             if (fr.location === l && fr.owner === o) { toast('Pick a different storage location or product owner to move to'); return; }
             if (n < 1) { toast('Enter a quantity of 1 or more'); return; }
-            if (n > fr.qty) { toast(`Only ${fr.qty} at ${placeLabel(fr.location, fr.owner)}`); f.elements.qty.value = Math.max(1, fr.qty); draw(); return; }
+            if (n > fr.qty) { toast(`Only ${N(fr.qty)} at ${placeLabel(fr.location, fr.owner)}`); f.elements.qty.value = Math.max(1, fr.qty); draw(); return; }
             const d = readDate(f, today, entry, startDate);
             if (!d) return;
             const dip = dipMsg(moves, entry, { kind: 'move', delta: 0, qty: n, at: d.at, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o });
@@ -620,7 +620,7 @@
         };
         el.querySelector('[data-a=del]').onclick = async () => {
           close();
-          const body = isMove ? `The ${m.qty} moved go back to ${placeLabel(m.location, m.owner)}, and the entry is removed from History.`
+          const body = isMove ? `The ${N(m.qty)} moved go back to ${placeLabel(m.location, m.owner)}, and the entry is removed from History.`
             : `Stock at ${placeLabel(m.location, m.owner)} will change by ${signed(-m.delta)} to undo it, and the entry is removed from History.`;
           if (await confirmSheet('Delete this entry?', body)) {
             try { await DB.deleteMovement(m.id); toast('Entry deleted'); }
@@ -1589,7 +1589,7 @@
       const description = form.elements.description.value.trim();
       if (fromInv && !projectId) { toast('Choose the project to add it to'); form.elements.proj.focus(); return; }
       if (!partNumber && !description) { toast('Add a part number or description'); form.elements.partNumber.focus(); return; }
-      if (dupHere) { toast(`Already in ${project.name}. Tap Open it to add stock there.`); dup.scrollIntoView({ block: 'center' }); return; }
+      if (dupHere) { toast(`Already in ${project.name}. Tap + Add stock to it to add stock there.`); dup.scrollIntoView({ block: 'center' }); return; }
       if (allItem) {
         for (const c of copies) await DB.saveProduct({ id: c.id, projectId: c.projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1) });
         toast(`Saved in ${plural(copies.length, 'project')}`);
@@ -1615,7 +1615,7 @@
       });
       if (!existing) { clearTimeout(draftTimer); draftTimer = null; await DB.clearDraft().catch(() => {}); }
       if (fromInv) ss.set('invLastProj', projectId);
-      toast(existing ? 'Saved' : initialStock > 0 ? `Added ${initialStock} to ${project.name}` : `Added to ${project.name}`);
+      toast(existing ? 'Saved' : initialStock > 0 ? `Added ${N(initialStock)} to ${project.name}` : `Added to ${project.name}`);
       goBack(existing ? `#/i/${rec.id}` : fromInv ? `#/inventory/${encodeURIComponent(invKey(rec))}` : `#/p/${projectId}`);
     };
     return frag;
@@ -1851,7 +1851,7 @@
           <div class="big ${p.stock ? '' : 'zero'} ${low ? 'low' : ''}">${N(p.stock)}</div>
         </div>
         ${places.length ? placeTableHtml(places) : `<div class="ptable-empty">None in stock here.</div>`}
-        ${lowRowHtml(p.lowStockAt != null ? `At ${p.lowStockAt} or less` : 'Off')}
+        ${lowRowHtml(p.lowStockAt != null ? `At ${N(p.lowStockAt)} or less` : 'Off')}
       </div>
       ${actionsHtml(p.stock > 0)}
       ${others > 0 ? `<a class="card row all-link" href="#/inventory/${encodeURIComponent(item.key)}">
@@ -3029,7 +3029,7 @@
       files.push(csvFile(`inventory-stock-${tag}-${toDateInput()}.csv`, rows));
     }
     if (which !== 'stock') {
-      const rows = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to storage location', 'Moved to product owner', 'Team Member', 'Product total after', 'Note', 'Edited']];
+      const rows = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Product total after', 'Note', 'Edited']];
       const all = [];
       for (const p of products) {
         let run = 0;
@@ -3316,10 +3316,10 @@
   function extrasHtml(a, split = false) {
     const x = [];
     if (a.count) x.push(`Count corrections ${signed(a.count)}`);
-    if (!split && a.movedIn && a.movedIn === a.movedOut) x.push(`Moved ${a.movedIn} between places`);
+    if (!split && a.movedIn && a.movedIn === a.movedOut) x.push(`Moved ${N(a.movedIn)} between places`);
     else {
-      if (a.movedIn) x.push(`Moved in ${a.movedIn}`);
-      if (a.movedOut) x.push(`Moved out ${a.movedOut}`);
+      if (a.movedIn) x.push(`Moved in ${N(a.movedIn)}`);
+      if (a.movedOut) x.push(`Moved out ${N(a.movedOut)}`);
     }
     return x.length ? `<div class="rg-extra">${x.join(' · ')}</div>` : '';
   }
@@ -3388,7 +3388,7 @@
 
     const reorderHtml = () => `<h2 class="section">⚠ Reorder list (${r.reorder.length})</h2>
       ${r.reorder.length ? `<div class="lowbox"><table class="stbl">
-        <thead><tr><th>Product</th><th class="n">In stock</th><th class="n">Warn at</th></tr></thead>
+        <thead><tr><th>Product</th><th class="n">In stock</th><th class="n">Low at</th></tr></thead>
         <tbody>${r.reorder.map(p => `<tr class="tap" data-go="#/i/${p.id}">${pCell(p, many ? `<div class="rp-ds">${esc(r.pName[p.projectId])}</div>` : '')}<td class="n warn">${N(p.stock)}</td><td class="n">${N(p.lowStockAt)}</td></tr>`).join('')}</tbody></table></div>`
         : `<div class="card banner">Nothing ${r.pastDay ? `was running low at the end of ${esc(fmtDay(st.to))}` : 'is running low right now'}.</div>`}`;
     const totalsHtml = () => `<h2 class="section">Totals</h2>
@@ -3857,7 +3857,7 @@
         ['Part number', 'Description', ...(!st.proj ? ['Projects'] : []), ...info.cols.map(k => k[2]), ...(info.sameWay ? ['Total'] : [])]];
       for (const x of r.rows) rows.push([x.product.partNumber || '', x.product.description || '', ...(!st.proj ? [[...x.projects].map(([n, q]) => `${n}: ${q}`).join('; ')] : []),
         ...info.cols.map(k => x.n[k[0]]), ...(info.sameWay ? [info.cols.filter(k => k[0] !== 'count').reduce((b, k) => b + x.n[k[0]], 0)] : [])]);
-      rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to storage location', 'Moved to product owner', 'Team Member', 'Note', 'Edited']);
+      rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']);
       for (const { m, p } of r.found) {
         const d = new Date(m.at), mv = m.kind === 'move';
         rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),
@@ -3908,7 +3908,7 @@
     const sum = [[repTitle, projLabel, dateLbl, ...filterBits]];
     const anyData = r.total.entries || r.simple.length;
     if (secs.reorder) {
-      sum.push([], [r.pastDay ? `Reorder list (low at the end of ${st.to})` : 'Reorder list (low right now)'], ['Part number', 'Description', ...(many ? ['Project'] : []), 'In stock', 'Warn at']);
+      sum.push([], [r.pastDay ? `Reorder list (low at the end of ${st.to})` : 'Reorder list (low right now)'], ['Part number', 'Description', ...(many ? ['Project'] : []), 'In stock', 'Low at']);
       for (const p of r.reorder) sum.push([pn(p), ds(p), ...(many ? [r.pName[p.projectId]] : []), p.stock, p.lowStockAt]);
     }
     if (anyData && secs.totals) {
@@ -3939,7 +3939,7 @@
     group(secs.byNote, 'By note', r.byNote.map(([n, a]) => row(n, '', a, false)));
     const files = [csvFile(`${base}.csv`, sum)];
     if (secs.entries) {
-      const ent = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to storage location', 'Moved to product owner', 'Team Member', 'Note', 'Edited']];
+      const ent = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']];
       for (const m of r.entries.slice().reverse()) {
         const p = r.pById[m.productId], d = new Date(m.at), mv = m.kind === 'move';
         ent.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),

@@ -19,6 +19,7 @@ window.CHANGELOG = [
       'Team Members now have their own page (Lists › Team Members › tap a name): how much they added, removed and moved, their latest entries, and a Search button. Rename and Remove are in its ⋮ menu.',
       'Inside a project there is now a Filters button next to the search box: Storage Location, Product Owner and Sort by.',
       'Reports: in Stock on hand, each number (In stock, Low at, Left before low and so on) is on its own labelled line under each product, so you never have to look back at the top of a long list. Tap a product there or in the Reorder list to open it.',
+      'Wording: the Reorder list says Low at (the same as Stock on hand) instead of Warn at, the message for a part already in the project names the + Add stock to it button, and spreadsheet headings say Moved to Storage Location and Moved to Product Owner.',
       'Product owners show two letters (OS for Our stock, OF for Owner furnished) so they don\'t look the same.',
     ],
   },
