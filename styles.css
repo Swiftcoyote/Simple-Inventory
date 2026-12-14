@@ -268,8 +268,10 @@ textarea.input { min-height: 84px; resize: vertical; }
 .changes li { margin: 6px 0; }
 .help { display: flex; flex-direction: column; gap: 10px; }
 .help summary { padding: 14px 16px; font-weight: 650; cursor: pointer; }
-.help p { margin: 0; padding: 0 16px 14px; color: var(--muted); }
-.help p b { color: var(--text); }
+.help ul { margin: 0; padding: 0 16px 14px 34px; color: var(--muted); }
+.help li { margin: 0 0 8px; line-height: 1.45; }
+.help li:last-child { margin-bottom: 0; }
+.help li b { color: var(--text); }
 a.btn { color: var(--text); }
 input[type="date"].input { display: block; min-height: 48px; -webkit-appearance: none; appearance: none; text-align: left; }
 

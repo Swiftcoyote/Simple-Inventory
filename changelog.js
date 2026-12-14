@@ -8,6 +8,7 @@ window.CHANGELOG = [
     title: 'Simpler Help',
     changes: [
       'Settings › App › How to use the app is rewritten: 17 topics instead of 30, in the order you use the app.',
+      'Each topic is now a list of short steps instead of a long paragraph, so it is easier to follow.',
       'It covers every screen and button, including Find activity, the Lists tab, both product ⋮ menus and the project ⋮ menu.',
       'Related topics are merged: photos with the camera, barcodes with labels, Add, Remove and Move in one, and backup, restore and export together.',
       'New in Help: report file names, Preview on Find activity, changing the part number with Edit product, and Storage on this phone.',
