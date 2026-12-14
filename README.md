@@ -6,6 +6,13 @@ A phone-first inventory tracker that works offline and installs to your home scr
 (on your phone, use the browser's *Add to Home Screen* to install it).
 
 - **Tabs** (1.9): a bottom tab bar switches between Projects, Inventory, Lists (1.10), Reports and Settings.
+- **Find activity** (1.26, `#/reports/activity`): searches every entry in every project. *What happened*
+  toggles (Added, Removed, Moved out, Moved in, Count fixes; a move's two legs are checked on their own,
+  so Moved out + Storage Location = moves out of that place), Storage Location, Project, Dates (starts
+  on Today), More filters (Product Owner, Team Member, Product) and a search box (part number,
+  description, barcode, note). Shows a total, a By product table and the entries by day; Print / save
+  PDF and Share spreadsheet. Filters are kept in localStorage `activity`. Opened from Reports, from
+  *See what came in and went out* on storage location / product owner pages and *See all activity*.
 - **Layout** (1.25): product pages lead with the part number as a big heading above the photos;
   product lists keep the count, Low and the view switch on one row; the floating button
   shrinks to a round + while scrolling down; Reports picks dates from one Dates dropdown.
@@ -21,7 +28,7 @@ A phone-first inventory tracker that works offline and installs to your home scr
   shows the photos, the total, Remove · Move · Add (the form starts with a Project dropdown; adding to a
   project without the product creates it there, Undo removes it again), **Where it is** (a card per
   project with a Storage Location / Product Owner / Qty table; tap through to the project's product
-  page) and **Recent activity** (last 5 entries, *See all in Reports* filters Reports to that part number).
+  page) and **Recent activity** (last 5 entries, *See all activity* opens Find activity for that part number, 1.26).
 - **Add inventory** (1.12): the button inside a project (was "Add product") and a new one on the Inventory
   tab (`#/inventory/new`, form starts with a Project dropdown). Quantity starts at 1 so team member,
   storage location and product owner show. Same part number already in that project blocks the save

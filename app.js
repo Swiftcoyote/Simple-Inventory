@@ -2005,7 +2005,7 @@
       <h2 class="section">Recent activity</h2>
       ${recent.length ? `<ul class="card hist feed">${recent.slice(0, 5).map(({ m, r }) => `
         <li data-p="${r.product.id}">${histItemHtml(m, ` · <span class="feed-proj">${esc(r.project.name)}</span>`)}</li>`).join('')}</ul>
-        <button class="btn wide" data-a="reports">See all in Reports</button>`
+        <button class="btn wide" data-a="reports">🔎 See all activity</button>`
       : `<div class="card empty" style="padding:24px">No stock changes yet.</div>`}
     </div>`);
 
@@ -2029,14 +2029,7 @@
     });
     frag.querySelectorAll('.feed li').forEach(li => li.onclick = () => go(`#/i/${li.dataset.p}`));
     const rep = frag.querySelector('[data-a=reports]');
-    if (rep) rep.onclick = () => {
-      const first = recent[recent.length - 1].m;
-      // 1.17: open it as a Detailed report so every entry shows
-      const det = PRESETS.find(x => x.key === 'detail');
-      Object.assign(repState, { preset: det.key, secs: { ...det.secs }, proj: '', prod: it.key, loc: ALL, own: ALL, who: ALL, period: 'custom',
-        from: toDateInput(new Date(first.at)), to: toDateInput() });
-      saveRep(); go('#/reports', true);
-    };
+    if (rep) rep.onclick = () => openActivity({ prod: it.key, period: 'all' });
     return frag;
   }
 
@@ -2199,6 +2192,7 @@
         <button class="btn wide" data-a="photo">+ Add photo</button>
         <input type="file" accept="image/*" capture="environment" id="camInput" hidden>
         <input type="file" accept="image/*" id="libInput" hidden>` : ''}
+      <button class="btn wide" data-a="activity" style="margin-top:12px">🔎 See what came in and went out</button>
       <h2 class="section">${isLoc ? 'Stored here' : 'Owned stock'}</h2>
       ${groups.length ? groups.map(g => `
         <div class="sub-head">${esc(g.project.name)}</div>
@@ -2212,6 +2206,7 @@
       : `<div class="card banner">Nothing in stock ${isLoc ? 'here' : `for ${esc(name)}`} right now.</div>`}
       ${usedIn.length ? `<p class="desc used-in">Used in: ${usedIn.map(p => `<a href="#/p/${p.id}">${esc(p.name)}</a>`).join(', ')}</p>` : ''}
     </div>`);
+    frag.querySelector('[data-a=activity]').onclick = () => openActivity(isLoc ? { loc: name } : { own: name });
     if (isLoc) {
       const cam = frag.getElementById('camInput'), lib = frag.getElementById('libInput');
       const onFile = async (input) => {
@@ -3334,6 +3329,8 @@
     const frag = h(`<div class="report">
       <div class="no-print">
         <div class="pick-title">Pick a report</div>
+        <button type="button" class="preset find-btn" data-a="find"><span class="ic" aria-hidden="true">🔎</span>
+          <span><b>Find activity</b><span>Search what was added, moved or removed, for example what was taken from the office</span></span></button>
         <div class="presets">${PRESETS.map(x => `<button type="button" class="preset ${st.preset === x.key ? 'on' : ''}" data-preset="${x.key}" aria-pressed="${st.preset === x.key}">
           <span class="ic" aria-hidden="true">${x.icon}</span><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></button>`).join('')}</div>
       </div>
@@ -3404,6 +3401,7 @@
       : ALL_SECS.some(k => k !== 'reorder' && secs[k]) ? `<div class="card empty" style="padding:24px">Nothing was added, used or in stock for these dates and filters.</div>` : ''}`}
     </div>`);
 
+    frag.querySelector('[data-a=find]').onclick = () => go('#/reports/activity');
     const f = frag.querySelector('form');
     const redo = () => { saveRep(); render(); };
     frag.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
@@ -3461,6 +3459,281 @@
         onSent: (how) => toast(how === 'saved' ? 'Saved to Downloads' : 'Shared'),
       });
     };
+    return frag;
+  }
+
+  // ---------- Find activity (1.26) ----------
+  // Search History across every project: what was added, removed, moved out of or into a
+  // place, and count fixes, with a search box and filters. Built for questions like
+  // "what did we take from the office?". Reached from Reports, a storage location or
+  // product owner page, and See all activity on an Inventory product page.
+  const ACT_KINDS = [
+    ['in', '+ Added', 'Added'], ['out', '− Removed', 'Removed'], ['moveOut', '⇄ Moved out', 'Moved out'],
+    ['moveIn', '⇄ Moved in', 'Moved in'], ['count', 'Count fixes', 'Count fixes'],
+  ];
+  const ACT_PERIODS = [
+    ['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['lastweek', 'Last week'], ['2weeks', 'Last 2 weeks'],
+    ['month', 'This month'], ['lastmonth', 'Last month'], ['3months', 'Last 3 months'], ['all', 'All time'], ['custom', 'Custom'],
+  ];
+  const actDefaults = () => ({ q: '', kinds: { in: false, out: true, moveOut: true, moveIn: false, count: false },
+    loc: ALL, own: ALL, who: ALL, prod: ALL, proj: '', period: 'today', from: '', to: '', more: false });
+  const actState = (() => {
+    let saved = {};
+    try { saved = JSON.parse(ls.get('activity')) || {}; } catch {}
+    const st = { ...actDefaults(), ...saved };
+    st.kinds = { ...actDefaults().kinds, ...(saved.kinds || {}) };
+    return st;
+  })();
+  const saveAct = () => ls.set('activity', JSON.stringify(actState));
+  /** Opens Find activity with these filters (the rest back to All, every kind ticked unless given). */
+  function openActivity(over) {
+    Object.assign(actState, { ...actDefaults(), kinds: Object.fromEntries(ACT_KINDS.map(k => [k[0], true])), period: actState.period }, over);
+    saveAct(); go('#/reports/activity');
+  }
+  function actRange(st, firstDay) {
+    const t = toDateInput();
+    if (st.period === 'today') return [t, t];
+    if (st.period === 'yesterday') { const d = new Date(); d.setDate(d.getDate() - 1); const y = toDateInput(d); return [y, y]; }
+    if (st.period === 'all') return [firstDay && firstDay < t ? firstDay : t, t];
+    if (st.period === 'custom' && st.from && st.to) return st.from <= st.to ? [st.from, st.to] : [st.to, st.from];
+    return periodRange(st.period === 'custom' ? 'month' : st.period);
+  }
+
+  /** Every entry that matches the filters, newest first, with the part of it that matched. */
+  async function findActivity(st) {
+    const data = await DB.exportAll();
+    const nat = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
+    const pName = Object.fromEntries(data.projects.map(p => [p.id, p.name]));
+    const pById = Object.fromEntries(data.products.map(p => [p.id, p]));
+    const lists = { locations: new Set(), owners: new Set(), people: new Set(data.people || []) };
+    for (const p of data.projects) { (p.locations || []).forEach(n => lists.locations.add(n)); (p.owners || []).forEach(n => lists.owners.add(n)); }
+    let firstDay = '';
+    for (const m of data.movements) {
+      for (const g of legsOf(m)) { lists.locations.add(g.l); lists.owners.add(g.o); }
+      lists.people.add(m.person || '');
+      const d = toDateInput(new Date(m.at)); if (!firstDay || d < firstDay) firstDay = d;
+    }
+    const [from, to] = actRange(st, firstDay);
+    const q = st.q.trim().toLowerCase();
+    const words = q ? q.split(/\s+/) : [];
+    const found = [];
+    for (const m of data.movements) {
+      const p = pById[m.productId];
+      if (!p || pName[m.projectId] == null) continue;
+      if (st.proj && m.projectId !== st.proj) continue;
+      if (st.prod !== ALL && invKey(p) !== st.prod) continue;
+      if (st.who !== ALL && (m.person || '') !== st.who) continue;
+      const d = toDateInput(new Date(m.at));
+      if (d < from || d > to) continue;
+      if (words.length) {
+        const hay = [p.partNumber, p.description, p.barcode, m.note].filter(Boolean).join(' ').toLowerCase();
+        if (!words.every(w => hay.includes(w))) continue;
+      }
+      // a move has two legs (out of one place, into another): each is checked on its own
+      const legs = legsOf(m).filter(g => st.kinds[g.type] && (st.loc === ALL || g.l === st.loc) && (st.own === ALL || g.o === st.own));
+      if (!legs.length) continue;
+      // without a place filter both legs of a move match; count the move once
+      const ways = new Set(legs.map(g => g.type));
+      found.push({ m, p, legs: m.kind === 'move' && legs.length === 2 ? [legs[0]] : legs, ways });
+    }
+    found.sort((a, b) => b.m.at.localeCompare(a.m.at) || (b.m.createdAt || '').localeCompare(a.m.createdAt || ''));
+    // By product: one row per part number (and per project when one project is picked)
+    const byProd = new Map();
+    for (const f of found) {
+      const k = invKey(f.p);
+      if (!byProd.has(k)) byProd.set(k, { product: f.p, n: { in: 0, out: 0, moveOut: 0, moveIn: 0, count: 0 }, projects: new Map() });
+      const row = byProd.get(k);
+      for (const t of f.ways) {
+        const q2 = f.m.kind === 'move' ? f.m.qty : t === 'count' ? f.m.delta : Math.abs(f.m.delta);
+        row.n[t] += q2;
+        if (t !== 'count') row.projects.set(pName[f.m.projectId], (row.projects.get(pName[f.m.projectId]) || 0) + q2);
+      }
+    }
+    const rows = [...byProd.values()].sort((a, b) => nat(a.product.partNumber || a.product.description, b.product.partNumber || b.product.description));
+    const products = [...new Map(data.products.filter(p => pName[p.projectId] != null && (!st.proj || p.projectId === st.proj)).map(p => [invKey(p), p]))]
+      .sort((a, b) => nat(productName(a[1]), productName(b[1])));
+    return { found, rows, lists, pName, from, to, products, projects: data.projects.slice().sort((a, b) => nat(a.name, b.name)) };
+  }
+
+  async function viewActivity() {
+    setChrome({ title: 'Find activity', back: '#/reports' });
+    const st = actState;
+    let r = await findActivity(st);
+    if (st.proj && !r.projects.some(p => p.id === st.proj)) { st.proj = ''; r = await findActivity(st); }
+    const nat = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+    const opts = (set, cur) => [...set].sort((a, b) => (a === '') - (b === '') || nat(a, b))
+      .map(n => `<option value="${esc(n)}" ${cur === n ? 'selected' : ''}>${esc(n || NOT_SET)}</option>`).join('');
+    const sel = (name, label, inner, cur) => `<label class="field"><span>${label}</span>
+      <select class="input" name="${name}"><option value="${ALL}" ${cur === ALL ? 'selected' : ''}>All</option>${inner}</select></label>`;
+    const nMore = [st.own, st.who, st.prod].filter(v => v !== ALL).length;
+    const frag = h(`<div class="report activity">
+      <form class="card rfilters no-print" autocomplete="off" onsubmit="return false">
+        <label class="field"><span>Search</span>
+          <input class="input" type="search" name="q" value="${esc(st.q)}" placeholder="Part number, description or note" enterkeyhint="search"></label>
+        <div class="field"><span>What happened</span>
+          <div class="kind-chips">${ACT_KINDS.map(([k, l]) => `<button type="button" class="chip ${st.kinds[k] ? 'on' : ''}" data-k="${k}" aria-pressed="${!!st.kinds[k]}">${esc(l)}</button>`).join('')}</div>
+        </div>
+        ${sel('loc', 'Storage Location', opts(r.lists.locations, st.loc), st.loc)}
+        <label class="field"><span>Project</span>
+          <select class="input" name="proj"><option value="">All projects</option>
+            ${r.projects.map(p => `<option value="${esc(p.id)}" ${p.id === st.proj ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select></label>
+        <div class="field"><span>Dates</span>
+          <select class="input" name="period" aria-label="Dates">${ACT_PERIODS.map(([k, l]) => `<option value="${k}" ${st.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <div class="daterow">
+            <input class="input" type="date" name="from" value="${r.from}" max="${toDateInput()}" aria-label="From">
+            <span class="muted">to</span>
+            <input class="input" type="date" name="to" value="${r.to}" max="${toDateInput()}" aria-label="To">
+          </div>
+        </div>
+        <details class="more-filters" ${st.more || nMore ? 'open' : ''}>
+          <summary>More filters${nMore ? ` (${nMore})` : ''}</summary>
+          ${sel('own', 'Product Owner', opts(r.lists.owners, st.own), st.own)}
+          ${sel('who', 'Team Member', opts(r.lists.people, st.who), st.who)}
+          ${sel('prod', 'Product', r.products.map(([k, p]) => `<option value="${esc(k)}" ${st.prod === k ? 'selected' : ''}>${esc(productName(p))}${p.partNumber && p.description ? ` · ${esc(p.description)}` : ''}</option>`).join(''), st.prod)}
+        </details>
+        <button type="button" class="link-btn" data-a="reset">Start over</button>
+      </form>
+      <div class="act-results"></div>
+      <div class="preview-bar">
+        <div class="pv-lbl">Preview: this is how the PDF and printout will look</div>
+        <div class="actions">
+          <button class="btn" data-a="close-preview">Close</button>
+          <button class="btn primary" data-a="pdf">Print / save PDF</button>
+        </div>
+      </div>
+    </div>`);
+    const f = frag.querySelector('form'), out = frag.querySelector('.act-results');
+    let info = {};
+
+    const draw = () => {
+      const kinds = ACT_KINDS.filter(k => st.kinds[k[0]]);
+      const takes = kinds.length && kinds.every(k => k[0] === 'out' || k[0] === 'moveOut');
+      const brings = kinds.length && kinds.every(k => k[0] === 'in' || k[0] === 'moveIn');
+      const place = st.loc !== ALL ? orName(st.loc) : st.own !== ALL ? orName(st.own) : '';
+      let title = takes ? (place ? `Taken from ${place}` : 'Removed and moved out')
+        : brings ? (place ? `Brought to ${place}` : 'Added and moved in')
+        : place ? `Activity at ${place}` : 'Activity';
+      const prodRow = st.prod !== ALL && r.products.find(([k]) => k === st.prod);
+      if (title === 'Activity' && prodRow) title = `Activity for ${productName(prodRow[1])}`;
+      const projLabel = st.proj ? r.pName[st.proj] : 'All projects';
+      const dateLbl = r.from === r.to ? fmtDay(r.from) : `${fmtDay(r.from)} to ${fmtDay(r.to)}`;
+      const bits = [
+        kinds.length < ACT_KINDS.length && kinds.map(k => k[2]).join(', '),
+        st.loc !== ALL && `Storage Location: ${orName(st.loc)}`, st.own !== ALL && `Product Owner: ${orName(st.own)}`,
+        st.who !== ALL && `Team Member: ${orName(st.who)}`, prodRow && `Product: ${productName(prodRow[1])}`,
+        st.q.trim() && `Search: “${st.q.trim()}”`,
+      ].filter(Boolean);
+      const cols = ACT_KINDS.filter(k => st.kinds[k[0]] && r.rows.some(x => x.n[k[0]]));
+      const flow = cols.filter(k => k[0] !== 'count');
+      const sameWay = flow.length > 1 && flow.every(k => ['out', 'moveOut'].includes(k[0])) || flow.length > 1 && flow.every(k => ['in', 'moveIn'].includes(k[0]));
+      const units = r.rows.reduce((a, x) => a + flow.reduce((b, k) => b + x.n[k[0]], 0), 0);
+      // the total line follows the columns that have numbers: all taken out, or all brought in
+      const oneWay = flow.length === 1 || sameWay;
+      const outWay = flow.length && flow.every(k => ['out', 'moveOut'].includes(k[0]));
+      const inWay = flow.length && flow.every(k => ['in', 'moveIn'].includes(k[0]));
+      const head = { in: 'Added', out: 'Removed', moveOut: 'Moved<br>out', moveIn: 'Moved<br>in', count: 'Count<br>fixes' };
+      const many = !st.proj;
+      info = { title, projLabel, dateLbl, bits, cols, sameWay };
+      // day headings, newest first
+      const days = [];
+      for (const fd of r.found) {
+        const d = toDateInput(new Date(fd.m.at));
+        if (!days.length || days[days.length - 1].d !== d) days.push({ d, items: [] });
+        days[days.length - 1].items.push(fd);
+      }
+      const dayName = (d) => { const s = fmtWhen(`${d}T12:00:00`, true); return /^(Today|Yesterday)$/.test(s) ? `${s} · ${fmtDay(d)}` : s; };
+      out.innerHTML = `
+        <div class="report-head">
+          <div class="rh-title">${esc(title)}</div>
+          <div class="rh-sub">${esc(projLabel)} · ${esc(dateLbl)}${bits.length ? ` · ${esc(bits.join(' · '))}` : ''}</div>
+          <div class="rh-sub print-only">Made ${esc(fmtStamp(new Date().toISOString()))} with Simple Inventory</div>
+        </div>
+        ${!kinds.length ? `<div class="card empty" style="padding:24px">Tap at least one button under <b>What happened</b>.</div>`
+        : !r.found.length ? `<div class="card empty act-empty" style="padding:20px">
+            <b>Nothing found</b>No ${kinds.length < ACT_KINDS.length ? `${esc(kinds.map(k => k[2].toLowerCase()).join(', '))} ` : ''}entries ${r.from === r.to ? `on ${esc(fmtDay(r.from))}` : 'in these dates'}${bits.length > 1 || st.q.trim() ? ' with these filters' : ''}.
+            ${st.period !== 'all' ? `<div class="no-print" style="margin-top:12px">Look further back:</div>
+            <div class="act-wider no-print">${[['week', 'This week'], ['month', 'This month'], ['3months', 'Last 3 months'], ['all', 'All time']]
+              .filter(([k]) => k !== st.period).map(([k, l]) => `<button type="button" class="chip" data-period="${k}">${l}</button>`).join('')}</div>` : ''}
+          </div>`
+        : `<div class="card stat-row act-sum">
+            ${oneWay ? `<div><b class="${outWay ? 'out-txt' : inWay ? 'in-txt' : ''}">${units}</b><span>${outWay ? 'units taken' : 'units in'}</span></div>` : ''}
+            <div><b>${r.rows.length}</b><span>${r.rows.length === 1 ? 'product' : 'products'}</span></div>
+            <div><b>${r.found.length}</b><span>${r.found.length === 1 ? 'entry' : 'entries'}</span></div>
+          </div>
+          <h2 class="section">By product</h2>
+          <div class="card tcard act-tbl ${cols.length + (sameWay ? 1 : 0) > 3 ? 'many' : ''}"><table class="stbl">
+            <thead><tr><th>Product</th>${cols.map(k => `<th class="n">${head[k[0]]}</th>`).join('')}${sameWay ? '<th class="n">Total</th>' : ''}</tr></thead>
+            <tbody>${r.rows.map(x => `<tr><td><div class="rp-pn">${esc(x.product.partNumber || x.product.description || 'Untitled')}</div>
+                ${x.product.partNumber && x.product.description ? `<div class="rp-ds">${esc(x.product.description)}</div>` : ''}
+                ${many && x.projects.size ? `<div class="rp-ds">${[...x.projects].sort((a, b) => nat(a[0], b[0])).map(([n, q]) => `${esc(n)}${x.projects.size > 1 && oneWay ? ` ${q}` : ''}`).join(' · ')}</div>` : ''}</td>
+                ${cols.map(k => `<td class="n ${x.n[k[0]] ? '' : 'zero'}">${k[0] === 'count' && x.n.count ? signed(x.n.count) : x.n[k[0]]}</td>`).join('')}
+                ${sameWay ? `<td class="n"><b>${flow.reduce((b, k) => b + x.n[k[0]], 0)}</b></td>` : ''}</tr>`).join('')}
+              ${r.rows.length > 1 ? `<tr class="tot"><td>All products</td>${cols.map(k => { const s = r.rows.reduce((a, x) => a + x.n[k[0]], 0); return `<td class="n">${k[0] === 'count' && s ? signed(s) : s}</td>`; }).join('')}${sameWay ? `<td class="n">${units}</td>` : ''}</tr>` : ''}
+            </tbody></table></div>
+          <h2 class="section">Entries (${r.found.length})</h2>
+          <ul class="card hist act-list">${days.map(dd => `<li class="act-day">${esc(dayName(dd.d))}</li>${dd.items.map(({ m, p }) => `
+            <li data-p="${esc(p.id)}">${histItemHtml(m, ` · ${esc(productName(p))}`).replace(/<div class="when">[^<]*<\/div>/, `<div class="when">${m.dateOnly ? '' : `${esc(new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} · `}${esc(r.pName[m.projectId])}</div>`)}</li>`).join('')}`).join('')}</ul>
+          <p class="hint no-print">Tap an entry to open the product.</p>`}
+        <button class="btn primary wide no-print" data-a="preview" style="margin-top:14px">Preview</button>
+        <div class="actions no-print">
+          <button class="btn" data-a="pdf">Print / save PDF</button>
+          <button class="btn" data-a="csv">Share spreadsheet</button>
+        </div>`;
+      out.querySelectorAll('.act-list li[data-p]').forEach(li => li.onclick = () => go(`#/i/${li.dataset.p}`));
+      out.querySelectorAll('[data-period]').forEach(b => b.onclick = () => { st.period = b.dataset.period; redo(); });
+      out.querySelector('[data-a=preview]').onclick = () => { setPreview(true); window.scrollTo(0, 0); };
+      out.querySelector('[data-a=pdf]').onclick = printNow;
+      out.querySelector('[data-a=csv]').onclick = shareCsv;
+    };
+    const redo = async () => { saveAct(); r = await findActivity(st); f.elements.from.value = r.from; f.elements.to.value = r.to; draw(); };
+    const fileBase = () => reportFileName(info.title, info.projLabel, toDateInput());
+    const printNow = () => {
+      document.title = fileBase();
+      try { window.print(); } catch { toast("This phone can't print from here. Try Share spreadsheet."); }
+    };
+    const shareCsv = () => {
+      if (!r.found.length) return toast('Nothing to share: no entries match.');
+      const rows = [[info.title, info.projLabel, info.dateLbl, ...info.bits], [], ['By product'],
+        ['Part number', 'Description', ...(!st.proj ? ['Projects'] : []), ...info.cols.map(k => k[2]), ...(info.sameWay ? ['Total'] : [])]];
+      for (const x of r.rows) rows.push([x.product.partNumber || '', x.product.description || '', ...(!st.proj ? [[...x.projects].map(([n, q]) => `${n}: ${q}`).join('; ')] : []),
+        ...info.cols.map(k => x.n[k[0]]), ...(info.sameWay ? [info.cols.filter(k => k[0] !== 'count').reduce((b, k) => b + x.n[k[0]], 0)] : [])]);
+      rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to storage location', 'Moved to product owner', 'Team Member', 'Note', 'Edited']);
+      for (const { m, p } of r.found) {
+        const d = new Date(m.at), mv = m.kind === 'move';
+        rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),
+          mv ? m.qty : m.delta, orName(m.location), orName(m.owner), mv ? orName(m.toLocation) : '', mv ? orName(m.toOwner) : '',
+          orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
+      }
+      const files = [csvFile(`${fileBase()}.csv`, rows)];
+      fileReadySheet(files, {
+        title: 'Spreadsheet ready',
+        desc: `${esc(info.title)}: ${esc(info.projLabel)}, ${esc(info.dateLbl)}. The totals by product, then every entry. It opens in Excel, Google Sheets or Numbers.`,
+        onSent: (how) => toast(how === 'saved' ? 'Saved to Downloads' : 'Shared'),
+      });
+    };
+    draw();
+
+    let tq;
+    f.elements.q.oninput = () => { clearTimeout(tq); tq = setTimeout(() => { st.q = f.elements.q.value; redo(); }, 250); };
+    f.querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
+      const k = b.dataset.k; st.kinds[k] = !st.kinds[k];
+      b.classList.toggle('on', st.kinds[k]); b.setAttribute('aria-pressed', st.kinds[k]);
+      redo();
+    });
+    for (const k of ['loc', 'own', 'who', 'prod']) f.elements[k].onchange = () => { st[k] = f.elements[k].value; redo(); };
+    f.elements.proj.onchange = () => { st.proj = f.elements.proj.value; st.prod = ALL; saveAct(); render(); };
+    f.elements.period.onchange = () => { st.period = f.elements.period.value; if (st.period === 'custom') [st.from, st.to] = [r.from, r.to]; redo(); };
+    for (const k of ['from', 'to']) f.elements[k].onchange = () => {
+      if (!f.elements[k].value) return;
+      st.from = f.elements.from.value; st.to = f.elements.to.value; st.period = 'custom';
+      f.elements.period.value = 'custom'; redo();
+    };
+    const more = f.querySelector('.more-filters');
+    more.ontoggle = () => { st.more = more.open; saveAct(); };
+    f.querySelector('[data-a=reset]').onclick = () => { Object.assign(st, actDefaults()); saveAct(); render(); };
+    frag.querySelector('[data-a=close-preview]').onclick = () => { setPreview(false); window.scrollTo(0, 0); };
+    frag.querySelector('.preview-bar [data-a=pdf]').onclick = printNow;
     return frag;
   }
 
@@ -3714,7 +3987,7 @@
     setChrome({ title: 'Help', back: '#/settings/app' });
     const topics = [
       ['Getting around', 'The bar at the bottom of the screen has five tabs: <b>Projects</b> (your projects and their products), <b>Inventory</b> (every product from every project in one list), <b>Lists</b> (storage locations, product owners and team members), <b>Reports</b> and <b>Settings</b>. Tap a tab to switch, or swipe left or right on a tab\'s main screen to move to the next one. <b>Lists</b> and <b>Settings</b> have pages of their own (tap the names at the top): swiping goes through those first. Settings has <b>App</b> (What\'s New, Help, About, Share this app) and <b>Your data</b> (backup, restore, export, storage and deleting). Going back to <b>Projects</b> takes you to the project or product you had open; tap <b>Projects</b> again for the list of projects. The tabs hide while you fill in a product form.'],
-      ['Inventory (all projects)', 'The <b>Inventory</b> tab lists every product from every project, including ones with 0 in stock. Products with the same part number in different projects are shown once with the combined total. Search by part number, description or project, or tap the <b>Filters</b> button (the three lines in the search box, next to the barcode button) to pick a project, storage location or product owner, or change the order. Tap <b>Done</b> to hide them; a number on the button shows how many filters are on. Tap a product to see its photos, the total in stock and <b>Where it is</b>: a card for each project with its storage locations, product owners and how many are at each. Tap <b>+ Add</b>, <b>⇄ Move</b> or <b>− Remove</b> there and pick the project first. Tap a project card to open the product in that project with its History. Tap <b>⋮</b> at the top right to edit the product and photos (one project or <b>All projects</b> at once), move stock, set the low-stock warning, correct the count or delete it from a project. To change who owns the stock, use <b>⇄ Move</b> and pick the new Product Owner. <b>Recent activity</b> shows the last 5 changes; tap <b>See all in Reports</b> for the rest.'],
+      ['Inventory (all projects)', 'The <b>Inventory</b> tab lists every product from every project, including ones with 0 in stock. Products with the same part number in different projects are shown once with the combined total. Search by part number, description or project, or tap the <b>Filters</b> button (the three lines in the search box, next to the barcode button) to pick a project, storage location or product owner, or change the order. Tap <b>Done</b> to hide them; a number on the button shows how many filters are on. Tap a product to see its photos, the total in stock and <b>Where it is</b>: a card for each project with its storage locations, product owners and how many are at each. Tap <b>+ Add</b>, <b>⇄ Move</b> or <b>− Remove</b> there and pick the project first. Tap a project card to open the product in that project with its History. Tap <b>⋮</b> at the top right to edit the product and photos (one project or <b>All projects</b> at once), move stock, set the low-stock warning, correct the count or delete it from a project. To change who owns the stock, use <b>⇄ Move</b> and pick the new Product Owner. <b>Recent activity</b> shows the last 5 changes; tap <b>See all activity</b> for the rest.'],
       ['Projects', 'Each project keeps its own inventory. On the <b>Projects</b> tab tap <b>New project</b>. Open a project and tap <b>⋮</b> to rename or delete it.'],
       ['Deleting inventory, projects or all data', 'To delete products but keep their project, tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Delete inventory</b>, tick the products (or <b>Select all</b> under a project) and tap <b>Delete</b>. To delete whole projects, tap <b>Delete projects</b>, tick the projects you want gone and tap <b>Delete</b>. To wipe everything, tap <b>Delete all data</b> and type <b>DELETE</b> to confirm. Both offer <b>Back up first</b>. A safety copy is kept, so if it was a mistake, tap <b>Undo</b> straight away or <b>Undo last delete</b> in Settings › <b>Your data</b>. Only the last restore or delete can be undone.'],
       ['Adding inventory', 'Tap <b>Add inventory</b> on the <b>Inventory</b> tab, or open a project and tap <b>Add inventory</b> there. From the Inventory tab, pick the <b>Project</b> first. Tap the photo box to take a picture, enter the model/part number and a description, then the quantity, team member, storage location and product owner, and tap <b>Add inventory</b>. If that part number is already in the project, the form says so: tap <b>Open it</b> and use <b>+ Add</b> there instead. If it is in another project, tap <b>Use its description and photos</b> to fill them in.'],
@@ -3731,6 +4004,7 @@
       ['Moving stock', 'To move stock between storage locations or product owners (for example from Bin A to the truck), open the product and tap <b>⇄ Move</b>. Pick where it comes from, where it goes, and how many. The total stays the same and History shows one "Moved" entry.'],
       ['Low-stock warning', 'Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>). Enter a number: when the stock is at or below it, the product shows a red <b>Low</b> tag, the project shows how many products are low, and the red <b>Low</b> button above the list shows just those. Leave it empty to turn the warning off. On the <b>Inventory</b> tab product page you can set it for each project at once. You can also set it when adding a product, when adding stock, or with <b>⋮</b> › <b>Edit product and photos</b>.'],
       ['History', "Open a product to see every change, newest first: the date, whether it was added, removed or moved, the quantity, the storage location and product owner, the team member, the total before → after, and the note."],
+      ['Finding what was added, moved or removed', 'Tap <b>Reports</b> (bottom of the screen) › <b>Find activity</b>. Tap the <b>What happened</b> buttons to pick Added, Removed, Moved out, Moved in or Count fixes (blue = on). Pick a <b>Storage Location</b>, <b>Project</b> and <b>Dates</b>, or type a part number, description or note in <b>Search</b>. <b>More filters</b> has Product Owner, Team Member and Product. For example, to see what was taken from the office: leave <b>Removed</b> and <b>Moved out</b> on and pick <b>Office</b>. The results show the total, a <b>By product</b> table and every entry by day; tap an entry to open the product. Tap <b>Print / save PDF</b> or <b>Share spreadsheet</b> to send it. You can also open it from a storage location or product owner page on the <b>Lists</b> tab (<b>See what came in and went out</b>).'],
       ['Fixing a History entry', 'Tap an entry in History to see its details. Tap <b>Edit</b> to change the date, quantity, storage location, product owner, team member or note: the stock adjusts to match, and the entry is marked <b>edited</b> with a record of what it was before. Tap <b>Delete</b> to remove the entry and put the stock back.'],
       ['Correcting a count', 'If the count on the shelf is different, open the product, tap <b>⋮</b> › <b>Correct stock count</b>, pick the storage location and product owner, and enter the real number there. The difference is saved in History as a "count" entry.'],
       ['“Not set”', 'Stock recorded before version 1.3 has no storage location or product owner, so it shows as <b>Not set</b>. To sort it out, use <b>⇄ Move</b> to move it to the right storage location and product owner, or tap an old History entry and <b>Edit</b> it.'],
@@ -3904,6 +4178,7 @@
       else if (parts[0] === 'inventory' && parts[1] && parts[2] === 'edit') node = await viewProductForm(null, null, false, decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory' && parts[1]) node = await viewInventoryItem(decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory') node = await viewInventory();
+      else if (parts[0] === 'reports' && parts[1] === 'activity') node = await viewActivity();
       else if (parts[0] === 'reports') node = await viewReports();
       else if (parts[0] === 'settings' && parts[1] === 'people') node = await viewLists('team'); // before 1.10
       else if (parts[0] === 'lists' && LIST_WORD[parts[1]] && parts[2]) node = await viewListItem(parts[1], decodeURIComponent(parts[2]));
