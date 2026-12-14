@@ -537,7 +537,9 @@ const DB = (() => {
       if (initial > 0) {
         const m = {
           id: uid(), productId: rec.id, projectId: rec.projectId,
-          delta: initial, kind: 'in', note: 'Initial stock', at: t, createdAt: t,
+          // 1.29: Add inventory can back-date the starting stock and give it a note.
+          delta: initial, kind: 'in', note: (data.note || '').trim() || 'Initial stock',
+          at: data.at || t, ...(data.dateOnly ? { dateOnly: true } : {}), createdAt: t,
           location: (data.location || '').trim(), owner: (data.owner || '').trim(),
           person: (data.person || '').trim(),
         };

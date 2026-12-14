@@ -232,22 +232,27 @@
     <input class="input" name="note" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" enterkeyhint="done"></label>
     <div class="chips" hidden></div>`;
 
+  /** Recent-note chips under a Note box. Returns a function that swaps in a new list of
+   *  notes (Add inventory reloads them when the project changes). onPick runs after a chip is tapped. */
+  function wireNoteChips(el, noteEl, notes, onPick) {
+    const chips = el.querySelector('.chips');
+    if (!noteEl || !chips) return () => {};
+    const drawChips = () => {
+      const t = noteEl.value.trim().toLowerCase();
+      const list = notes.filter(n => n.toLowerCase() !== t && (!t || n.toLowerCase().includes(t))).slice(0, 5);
+      chips.hidden = !list.length;
+      chips.innerHTML = list.length ? `<span class="chips-lbl">Recent notes</span>` +
+        list.map(n => `<button type="button" class="chip">${esc(n)}</button>`).join('') : '';
+    };
+    chips.onclick = (e) => { const c = e.target.closest('.chip'); if (c) { noteEl.value = c.textContent; drawChips(); onPick?.(); } };
+    noteEl.oninput = drawChips;
+    drawChips();
+    return (next) => { notes = next || []; drawChips(); };
+  }
   /** Recent-note chips, the quantity stepper and the date rules shared by every stock form. */
   function wireCommon(el, f, notes, onQty, min = 1) {
-    const q = f.elements.qty, noteEl = f.elements.note;
-    const chips = el.querySelector('.chips');
-    if (noteEl && chips) {
-      const drawChips = () => {
-        const t = noteEl.value.trim().toLowerCase();
-        const list = notes.filter(n => n.toLowerCase() !== t && (!t || n.toLowerCase().includes(t))).slice(0, 5);
-        chips.hidden = !list.length;
-        chips.innerHTML = list.length ? `<span class="chips-lbl">Recent notes</span>` +
-          list.map(n => `<button type="button" class="chip">${esc(n)}</button>`).join('') : '';
-      };
-      chips.onclick = (e) => { const c = e.target.closest('.chip'); if (c) { noteEl.value = c.textContent; drawChips(); } };
-      noteEl.oninput = drawChips;
-      drawChips();
-    }
+    const q = f.elements.qty;
+    wireNoteChips(el, f.elements.note, notes);
     const qty = () => { const n = parseInt(q.value, 10); return isNaN(n) ? 0 : n; };
     q.oninput = onQty;
     el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { q.value = Math.max(min, qty() + (+b.dataset.s)); onQty(); });
@@ -1245,6 +1250,8 @@
    *  copy of an Inventory tab item at once (part number, description, photos). */
   async function viewProductForm(projectId, productId, fromInv = false, allKey = null) {
     const [projects, people, { items }] = await Promise.all([DB.listProjects(), DB.listPeople(), inventoryItems()]);
+    const notesFor = (pid) => pid ? DB.recentNotes(pid).catch(() => []) : Promise.resolve([]);
+    const today = toDateInput();
     const allItem = allKey ? items.find(i => i.key === allKey) : null;
     if (allKey && !allItem) return notFound();
     const copies = allItem ? allItem.rows.map(r => r.product) : null;
@@ -1314,6 +1321,10 @@
         <div id="startPlace">
           ${personHtml(people)}
           <div id="placePicks">${locPick(project, startLoc)}${ownPick(project, startOwner)}</div>
+          <label class="field"><span>Date</span>
+            <input class="input" name="date" type="date" value="${today}" max="${today}" required>
+            <small class="hint">Today, unless you're catching up on a delivery from an earlier day.</small></label>
+          ${noteHtml('', 'e.g. PO 4417, delivery from supplier')}
         </div>`}
       ${allItem ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
         <input class="input" name="lowStockAt" type="number" inputmode="numeric" min="0" step="1" value="${existing?.lowStockAt ?? ''}" placeholder="Off">
@@ -1373,7 +1384,13 @@
       q.value = Math.max(0, (parseInt(q.value, 10) || 0) + (+b.dataset.s));
       syncStart();
     });
-    if (startPlace) { form.elements.initialStock.oninput = syncStart; wirePicks(startPlace); }
+    let setNotes = () => {};
+    if (startPlace) {
+      form.elements.initialStock.oninput = syncStart; wirePicks(startPlace);
+      // Date and note for the starting stock (1.29): the date can be back-dated to catch up a delivery.
+      setNotes = wireNoteChips(startPlace, form.elements.note, [], () => saveDraft());
+      notesFor(projectId).then(setNotes);
+    }
     frag.getElementById('cancel').onclick = () => { if (!existing) DB.clearDraft().catch(() => {}); $back.click(); };
 
     // Same part number already in inventory (1.12): in this project, point to it instead of
@@ -1510,6 +1527,7 @@
       box.innerHTML = locPick(project, st.loc) + ownPick(project, st.own);
       wirePicks(box);
       form.elements.who.value = keepWho;
+      notesFor(projectId).then(setNotes);
       checkDup();
     };
     if (form.elements.proj) form.elements.proj.addEventListener('change', () => saveDraft());
@@ -1522,7 +1540,9 @@
     function readFields() {
       const f = form.elements;
       const o = { proj: projectId, partNumber: f.partNumber.value, description: f.description.value,
-        initialStock: f.initialStock?.value, lowStockAt: f.lowStockAt.value, barcode };
+        initialStock: f.initialStock?.value, lowStockAt: f.lowStockAt.value, barcode,
+        // Only a changed date is kept, so a form picked up the next day doesn't quietly back-date itself.
+        date: f.date && f.date.value !== toDateInput() ? f.date.value : '', note: f.note?.value || '' };
       for (const n of PICKS) if (f[n]) o[n] = { v: f[n].value, t: f[`${n}New`].value };
       return o;
     }
@@ -1530,7 +1550,7 @@
       clearTimeout(draftTimer); draftTimer = null;
       if (existing || !form.isConnected) return;
       const fields = readFields();
-      const has = photos.length || barcode || fields.partNumber.trim() || fields.description.trim() || fields.lowStockAt.trim();
+      const has = photos.length || barcode || fields.partNumber.trim() || fields.description.trim() || fields.lowStockAt.trim() || fields.date || fields.note.trim();
       try {
         if (has) await DB.setDraft({ key: draftKey, route: location.hash, at: Date.now(), fields, photos: photos.slice() });
         else { const d = await DB.getDraft(); if (d?.key === draftKey) await DB.clearDraft(); }
@@ -1557,6 +1577,8 @@
         form.elements.description.value = f.description || '';
         if (form.elements.initialStock && f.initialStock != null) form.elements.initialStock.value = f.initialStock;
         form.elements.lowStockAt.value = f.lowStockAt || '';
+        if (form.elements.date && f.date && f.date <= toDateInput()) form.elements.date.value = f.date;
+        if (form.elements.note) { form.elements.note.value = f.note || ''; form.elements.note.oninput?.(); }
         for (const n of PICKS) {
           const sel = form.elements[n], inp = form.elements[`${n}New`], v = f[n];
           if (!sel || !v) continue;
@@ -1600,8 +1622,11 @@
       const lowStockAt = lowRaw === '' ? null : parseInt(lowRaw, 10);
       if (lowRaw !== '' && (isNaN(lowStockAt) || lowStockAt < 0)) { toast('Low-stock warning must be 0 or more'); return; }
       const initialStock = existing ? undefined : Math.max(0, parseInt(form.elements.initialStock.value, 10) || 0);
-      let location, owner, person;
+      let location, owner, person, when, note;
       if (initialStock > 0) {
+        when = readDate(form, toDateInput(), null);
+        if (!when) return;
+        note = form.elements.note.value.trim();
         location = readPick(form, 'loc'); owner = readPick(form, 'own'); person = readPick(form, 'who');
         if (person == null) { toast('Choose or type who is adding the starting stock'); return; }
         if (location == null) { toast('Choose or type a storage location for the starting stock'); return; }
@@ -1611,11 +1636,12 @@
       }
       const rec = await DB.saveProduct({
         id: existing?.id, projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1),
-        initialStock, location, owner, person, lowStockAt,
+        initialStock, location, owner, person, lowStockAt, at: when?.at, dateOnly: when?.dateOnly, note,
       });
       if (!existing) { clearTimeout(draftTimer); draftTimer = null; await DB.clearDraft().catch(() => {}); }
       if (fromInv) ss.set('invLastProj', projectId);
-      toast(existing ? 'Saved' : initialStock > 0 ? `Added ${N(initialStock)} to ${project.name}` : `Added to ${project.name}`);
+      const onDay = when?.dateOnly ? ` on ${fmtDay(toDateInput(new Date(when.at)))}` : '';
+      toast(existing ? 'Saved' : initialStock > 0 ? `Added ${N(initialStock)} to ${project.name}${onDay}` : `Added to ${project.name}`);
       goBack(existing ? `#/i/${rec.id}` : fromInv ? `#/inventory/${encodeURIComponent(invKey(rec))}` : `#/p/${projectId}`);
     };
     return frag;
@@ -4165,6 +4191,8 @@
         `Fill in the product with <b>Scan barcode</b>, <b>Read model number</b> or <b>Type it in</b>, best first (see <b>Barcodes and labels</b>).`,
         `Tap the photo box to take a picture.`,
         `Check the model/part number and description, then enter the quantity, team member, storage location, product owner and, if you like, a low-stock warning.`,
+        `<b>Date</b> is today. If you're catching up on a delivery from an earlier day, pick that day instead.`,
+        `<b>Note</b> is optional, like a PO or delivery number. Tap a <b>Recent note</b> to use it again. Left empty, History says <b>Initial stock</b>.`,
         `Tap <b>Add inventory</b>.`,
         `<b>Already in this project?</b> Tap <b>+ Add stock to it</b> so it isn't listed twice.`,
         `<b>In another project?</b> Tap <b>Use its description and photos</b> to fill them in.`,
