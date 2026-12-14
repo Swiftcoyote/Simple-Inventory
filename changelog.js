@@ -4,6 +4,15 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.29', build: 32, date: '2026-12-14',
+    title: 'Date and note on Add inventory',
+    changes: [
+      'Add inventory now has a Date box under Product Owner. It starts on today. Pick an earlier day to catch up on a delivery you didn\'t enter at the time, and History and the As of a day reports count it from that day.',
+      'Add inventory also has an optional Note, like a PO or delivery number, with your Recent notes to tap. Left empty, History still says Initial stock.',
+      'After adding, the message says the day when it isn\'t today, like Added 12 to Westgate on Dec 3, 2026.',
+    ],
+  },
+  {
     version: '1.28', build: 31, date: '2026-12-14',
     title: 'Fixes from the full app review',
     changes: [
