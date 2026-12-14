@@ -17,6 +17,10 @@
  *               past date, so only the date is meaningful), createdAt,
  *               editedAt + edits[] (earlier versions, oldest first; only once edited) }
  *               kind 'move': delta 0, qty moved from (location, owner) to (toLocation, toOwner).
+ *               kind 'xout' / 'xin' (1.30): a move to / from another project. Two entries, one
+ *               in each project's product: 'xout' delta -qty at the place it left, 'xin'
+ *               delta +qty at the place it arrived. Each has peerId (the other entry),
+ *               peerProductId, peerProjectId, peerLocation, peerOwner (the other end).
  *               person (1.6): who made the change, a name from the People list
  *               ('' or missing = "Not set", e.g. entries before 1.6).
  *   meta      out-of-line keys. 'beforeRestore' = { savedAt, reason, data: { projects,
@@ -149,6 +153,8 @@ const DB = (() => {
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }
   const getProject = (id) => get('projects', id);
+  /** { [project id]: name } (1.30: History names the other project of a move between projects). */
+  const projectNames = async () => Object.fromEntries((await getAll('projects')).map(p => [p.id, p.name]));
 
   /** Creates or renames a project. owners (1.10, optional): the project's product owners,
    *  picked on the New project form; new names also go on the app-wide list. */
@@ -290,39 +296,59 @@ const DB = (() => {
   }
 
   /** Every stock change runs through here, in one transaction:
-   *  fn({ p, moves, m0 }) returns { put: [entries], del: [ids], value }.
-   *  The new entries are checked so no place goes below 0, then product.stock is set to
-   *  the sum of all entries and new names are added to the project's lists. */
-  async function change({ productId, movementId }, fn) {
+   *  fn({ p, moves, m0, m1, prods, newProduct }) returns { put: [entries], del: [ids], value }.
+   *  m1 is m0's other half when m0 is a move between projects (1.30); `also` names more
+   *  products to load (prods[id] = { p, moves }), and newProduct(rec) adds a product that
+   *  is created in the same transaction. For every product an entry is put to or deleted
+   *  from, the new entries are checked so no place goes below 0 (also back-dated), then
+   *  product.stock is set to the sum of its entries and new names are added to the lists. */
+  async function change({ productId, movementId, also = [] }, fn) {
     const db = await open();
     const tx = db.transaction(['projects', 'products', 'movements', 'meta'], 'readwrite');
     const ms = tx.objectStore('movements'), ps = tx.objectStore('products'), prs = tx.objectStore('projects');
-    let m0 = null;
+    let m0 = null, m1 = null;
     if (movementId) {
       m0 = await reqP(ms.get(movementId));
       if (!m0) { tx.abort(); throw new Error('Entry not found'); }
       productId = m0.productId;
+      if (m0.peerId) m1 = (await reqP(ms.get(m0.peerId))) || null;
     }
-    const p = await reqP(ps.get(productId));
-    if (!p) { tx.abort(); throw new Error('Product not found'); }
-    const moves = await reqP(ms.index('productId').getAll(productId));
+    const prods = {};
+    for (const id of uniq([productId, m1?.productId, ...also].filter(Boolean))) {
+      const p = await reqP(ps.get(id));
+      if (!p) continue;
+      prods[id] = { p, moves: await reqP(ms.index('productId').getAll(id)) };
+    }
+    if (!prods[productId]) { tx.abort(); throw new Error('Product not found'); }
+    const newProduct = (rec) => { prods[rec.id] = { p: rec, moves: [] }; return rec; };
+    const { p, moves } = prods[productId];
     let r;
-    try { r = fn({ p, moves, m0 }) || {}; } catch (e) { tx.abort(); throw e; }
+    try { r = fn({ p, moves, m0, m1, prods, newProduct }) || {}; } catch (e) { tx.abort(); throw e; }
     const put = r.put || [], del = new Set(r.del || []);
     if (r.abort) { tx.abort(); return r.value; }
     const putIds = new Set(put.map(m => m.id));
-    const next = moves.filter(m => !del.has(m.id) && !putIds.has(m.id)).concat(put);
-    const neg = bucketsOf(next).find(b => b.qty < 0);
-    if (neg) { tx.abort(); throw negativeError(neg); }
-    const dip = firstNewDip(moves, next);
-    if (dip) { tx.abort(); throw dipError(dip); }
-    p.stock = next.reduce((a, m) => a + m.delta, 0);
-    p.updatedAt = now();
-    ps.put(p);
+    const many = Object.keys(prods).length > 1;
+    const projects = {};
+    const projectOf = async (id) => projects[id] || (projects[id] = await reqP(prs.get(id)));
+    const inProject = async (e, pid) => { if (many) { const pr = await projectOf(pid); if (pr) e.message += ` in ${pr.name}`; } return e; };
+    for (const x of Object.values(prods)) {
+      const mine = put.filter(m => m.productId === x.p.id);
+      if (!mine.length && !x.moves.some(m => del.has(m.id))) continue;   // untouched
+      const next = x.moves.filter(m => !del.has(m.id) && !putIds.has(m.id)).concat(mine);
+      const neg = bucketsOf(next).find(b => b.qty < 0);
+      if (neg) { const e = await inProject(negativeError(neg), x.p.projectId); tx.abort(); throw e; }
+      const dip = firstNewDip(x.moves, next);
+      if (dip) { const e = await inProject(dipError(dip), x.p.projectId); tx.abort(); throw e; }
+      x.p.stock = next.reduce((a, m) => a + m.delta, 0);
+      x.p.updatedAt = now();
+      ps.put(x.p);
+    }
     for (const m of put) ms.put(m);
     for (const id of del) ms.delete(id);
-    const project = await reqP(prs.get(p.projectId));
-    if (addNames(project, put)) prs.put(project);
+    for (const pid of uniq(put.map(m => m.projectId))) {
+      const project = await projectOf(pid);
+      if (addNames(project, put.filter(m => m.projectId === pid))) prs.put(project);
+    }
     const meta = tx.objectStore('meta');
     await pushShared(meta, 'locations', put.flatMap(m => [m.location, m.kind === 'move' ? m.toLocation : '']));
     await pushShared(meta, 'owners', put.flatMap(m => [m.owner, m.kind === 'move' ? m.toOwner : '']));
@@ -345,12 +371,11 @@ const DB = (() => {
     for (const p of await reqP(prs.getAll())) {
       if ((p[kind] || []).includes(from)) { p[kind] = swap(p[kind]); p.updatedAt = now(); prs.put(p); }
     }
-    const [a, b] = kind === 'locations' ? ['location', 'toLocation'] : ['owner', 'toOwner'];
+    const fields = kind === 'locations' ? ['location', 'toLocation', 'peerLocation'] : ['owner', 'toOwner', 'peerOwner'];
     for (const m of await reqP(ms.getAll())) {
       let hit = false;
       for (const r of [m, ...(m.edits || [])]) {
-        if (r[a] === from) { r[a] = to; hit = true; }
-        if (r[b] === from) { r[b] = to; hit = true; }
+        for (const k of fields) if (r[k] === from) { r[k] = to; hit = true; }
       }
       if (hit) ms.put(m);
     }
@@ -617,6 +642,81 @@ const DB = (() => {
     return { product, movement };
   }
 
+  /** 1.30: links the two halves of a move between projects. Each half keeps the other
+   *  half's product, project and place, so History can show both ends without a lookup. */
+  function linkPair(out, inn) {
+    Object.assign(out, { peerId: inn.id, peerProductId: inn.productId, peerProjectId: inn.projectId, peerLocation: inn.location, peerOwner: inn.owner });
+    Object.assign(inn, { peerId: out.id, peerProductId: out.productId, peerProjectId: out.projectId, peerLocation: out.location, peerOwner: out.owner });
+  }
+  const isXfer = (m) => m.kind === 'xout' || m.kind === 'xin';
+
+  /** 1.30: moves stock to another project: an 'xout' entry (delta -qty) in this product and an
+   *  'xin' entry (delta +qty) in the same product in the other project, saved together.
+   *  If the other project doesn't have the product (toProductId missing), it is created there
+   *  with the same part number, description, photos and barcode, and no low-stock warning.
+   *  Returns { product, movement (the 'xout' half), peer, created (new product or null) }. */
+  async function addTransfer(d) {
+    const n = Math.trunc(d.qty);
+    if (!(n > 0)) return { product: await getProduct(d.productId), movement: null };
+    let out, inn, created = null;
+    const product = await change({ productId: d.productId, also: d.toProductId ? [d.toProductId] : [] }, ({ p, prods, newProduct }) => {
+      let tp = d.toProductId ? prods[d.toProductId]?.p : null;
+      if (d.toProductId && !tp) throw new Error('Product not found');
+      if (!tp) {
+        const t = now();
+        tp = created = newProduct({
+          id: uid(), projectId: d.toProjectId, partNumber: p.partNumber, description: p.description,
+          photo: p.photo || null, morePhotos: p.morePhotos || [], stock: 0, barcode: p.barcode || null,
+          location: null, lowStockAt: null, createdAt: t, updatedAt: t,
+        });
+      }
+      if (tp.projectId === p.projectId) throw new Error('Pick another project');
+      const t = now();
+      const base = { note: tidy(d.note), at: d.at || t, person: tidy(d.person), createdAt: t, ...(d.dateOnly ? { dateOnly: true } : {}) };
+      out = { id: uid(), productId: p.id, projectId: p.projectId, kind: 'xout', delta: -n, location: tidy(d.location), owner: tidy(d.owner), ...base };
+      inn = { id: uid(), productId: tp.id, projectId: tp.projectId, kind: 'xin', delta: n, location: tidy(d.toLocation), owner: tidy(d.toOwner), ...base };
+      linkPair(out, inn);
+      return { put: [out, inn], value: (p2) => p2 };
+    });
+    return { product, movement: out, peer: inn, created };
+  }
+
+  /** 1.30: edits a move between projects from either half. data is from the "from" side:
+   *  { qty, at, dateOnly, note, person, location, owner (from), toLocation, toOwner }.
+   *  The projects stay the same. Both halves keep their earlier version in `edits`. */
+  async function updateTransfer(id, data) {
+    let changed = false, movement;
+    const product = await change({ movementId: id }, ({ p, m0, m1 }) => {
+      const out = m0.kind === 'xout' ? m0 : m1, inn = m0.kind === 'xin' ? m0 : m1;
+      const n = Math.trunc(data.qty);
+      const shared = { note: tidy(data.note), at: data.at || m0.at, person: tidy(data.person) };
+      const want = {
+        out: { ...shared, delta: -n, location: tidy(data.location), owner: tidy(data.owner) },
+        inn: { ...shared, delta: n, location: tidy(data.toLocation), owner: tidy(data.toOwner) },
+      };
+      const keys = ['delta', 'at', 'note', 'person', 'location', 'owner'];
+      const differs = (m, w) => m && (keys.some(k => (w[k] ?? '') !== (m[k] ?? '')) || !!data.dateOnly !== !!m.dateOnly);
+      if (!differs(out, want.out) && !differs(inn, want.inn)) { movement = m0; return { abort: true, value: p }; }
+      const t = now();
+      const next = (m, w) => {
+        if (!m) return null;
+        const prev = { delta: m.delta, at: m.at, dateOnly: !!m.dateOnly, note: m.note, location: m.location, owner: m.owner, person: m.person,
+          peerLocation: m.peerLocation, peerOwner: m.peerOwner, editedAt: t };
+        const x = { ...m, ...w, edits: [...(m.edits || []), prev], editedAt: t };
+        if (data.dateOnly) x.dateOnly = true; else delete x.dateOnly;
+        return x;
+      };
+      const o2 = next(out, want.out), i2 = next(inn, want.inn);
+      if (o2 && i2) linkPair(o2, i2);
+      else if (o2) Object.assign(o2, { peerLocation: want.inn.location, peerOwner: want.inn.owner });
+      else if (i2) Object.assign(i2, { peerLocation: want.out.location, peerOwner: want.out.owner });
+      movement = m0.kind === 'xout' ? o2 : i2;
+      changed = true;
+      return { put: [o2, i2].filter(Boolean), value: (p2) => p2 };
+    });
+    return { movement, product, changed };
+  }
+
   /** Sets the count at one place: records the difference as a 'count' entry. */
   async function setCount({ productId, location, owner, person, count, note = 'Stock count correction' }) {
     location = tidy(location); owner = tidy(owner); person = tidy(person);
@@ -681,7 +781,8 @@ const DB = (() => {
   /** Removes an entry and reverses its effect on stock.
    *  Rejects if that would leave a place below 0 (a later removal used that stock). */
   async function deleteMovement(id) {
-    await change({ movementId: id }, ({ m0 }) => ({ del: [m0.id] }));
+    // 1.30: a move between projects is deleted from both projects together.
+    await change({ movementId: id }, ({ m0, m1 }) => ({ del: [m0.id, ...(m1 ? [m1.id] : [])] }));
   }
 
   // ---------- backup & restore ----------
@@ -775,7 +876,7 @@ const DB = (() => {
   return {
     open, listProjects, getProject, saveProject, deleteProject, deleteProjects, deleteProducts, deleteAll,
     listProducts, getProduct, saveProduct, deleteProduct,
-    listMovements, addMovement, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
+    listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
     bucketsOf, firstNewDip, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
     listPeople, addPerson, renamePerson, removePerson,

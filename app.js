@@ -59,7 +59,22 @@
   /** A number with thousands commas, e.g. 10553 → 10,553 (1.28). For screens only, never CSV. */
   const N = (n) => typeof n === 'number' && isFinite(n) ? n.toLocaleString('en-US') : String(n ?? '');
   const signed = (n) => `${n > 0 ? '+' : '−'}${N(Math.abs(n))}`;
-  const moveLabel = (m) => m.kind === 'count' ? 'Count correction' : m.kind === 'move' ? 'Moved' : m.delta > 0 ? 'Added' : 'Removed';
+  // 1.30: project names, so a move between projects can name the other project.
+  let PNAME = {};
+  const isXfer = (m) => m.kind === 'xout' || m.kind === 'xin';
+  const isMv = (m) => m.kind === 'move' || isXfer(m);
+  const mvQty = (m) => m.kind === 'move' ? m.qty : Math.abs(m.delta);
+  const otherProj = (m) => PNAME[m.peerProjectId] || 'another project';
+  const moveLabel = (m) => m.kind === 'count' ? 'Count correction' : m.kind === 'move' ? 'Moved'
+    : m.kind === 'xout' ? `Moved to ${otherProj(m)}` : m.kind === 'xin' ? `Moved from ${otherProj(m)}` : m.delta > 0 ? 'Added' : 'Removed';
+  /** "Added 5", "Moved 10 to Eastside" (HTML). */
+  const entryWhat = (m) => isXfer(m) ? `Moved ${N(mvQty(m))} ${m.kind === 'xout' ? 'to' : 'from'} ${esc(otherProj(m))}` : `${moveLabel(m)} ${N(mvQty(m))}`;
+  const badgeHtml = (m) => `<div class="d ${isMv(m) ? 'mv' : m.delta > 0 ? 'in' : 'out'}">${isMv(m) ? `⇄${N(mvQty(m))}` : signed(m.delta)}</div>`;
+  /** For CSV: [quantity, from location, from owner, to location, to owner] of an entry. */
+  const csvMove = (m) => m.kind === 'move' ? [m.qty, orName(m.location), orName(m.owner), orName(m.toLocation), orName(m.toOwner)]
+    : m.kind === 'xout' ? [m.delta, orName(m.location), orName(m.owner), orName(m.peerLocation), orName(m.peerOwner)]
+    : m.kind === 'xin' ? [m.delta, orName(m.peerLocation), orName(m.peerOwner), orName(m.location), orName(m.owner)]
+    : [m.delta, orName(m.location), orName(m.owner), '', ''];
   const productName = (p) => p.partNumber || p.description || 'Untitled';
   const plural = (n, w) => `${N(n)} ${w}${n === 1 ? '' : 's'}`;
 
@@ -157,7 +172,9 @@
   // Storage locations and product owners (1.10): one app-wide list of each, loaded on
   // every render. Each project's own names (project.locations / owners) show first.
   let NAMES = { locations: [], owners: [] };
-  const refreshNames = async () => { NAMES = await DB.listNames().catch(() => NAMES); };
+  const refreshNames = async () => {
+    [NAMES, PNAME] = await Promise.all([DB.listNames().catch(() => NAMES), DB.projectNames().catch(() => PNAME)]);
+  };
   const nameSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
   /** For pickHtml: { all, top } where top is what this project uses. */
   const namesFor = (project, kind) => ({ all: NAMES[kind], top: project?.[kind] || [] });
@@ -279,7 +296,7 @@
   // Project choice (1.11): Add, Move and Remove from the Inventory tab ask for the project too.
   // choices = [{ product, project }]; for Add, a project that doesn't have the product yet
   // has a stub product (no id) that is created when the stock is saved.
-  const projChoiceHtml = (choices, product) => !choices ? '' : `<label class="field"><span>Project</span>
+  const projChoiceHtml = (choices, product, label = 'Project') => !choices ? '' : `<label class="field"><span>${label}</span>
     <select class="input" name="proj">${choices.map((c, i) => `<option value="${i}" ${c.product === product ? 'selected' : ''}>${esc(c.project.name)} ${c.product.id ? `(${N(c.product.stock)} in stock)` : '(new in this project)'}</option>`).join('')}</select></label>`;
   /** What the person already filled in, so switching project keeps it. */
   const formVals = (f) => Object.fromEntries(['date', 'who', 'whoNew', 'qty', 'note', 'lowStockAt'].filter(k => f.elements[k]).map(k => [k, f.elements[k].value]));
@@ -432,11 +449,15 @@
     });
   }
 
-  /** Move stock from one place to another (or edit a move). Total stock is unchanged. */
+  /** Move stock from one place to another (or edit a move). 1.30: "Move to" can also pick
+   *  another project; the stock then leaves this project and arrives in that one (the product
+   *  is added there if needed). entry: a 'move' or the 'xout' half of a move between projects. */
   async function moveSheet(product, entry = null, opts = {}) {
     const { choices, keep, still } = opts;
-    const [notes, project, moves, people] = await Promise.all([
+    const xEdit = !!entry && entry.kind === 'xout';
+    const [notes, project, moves, people, projects, inv] = await Promise.all([
       DB.recentNotes(product.projectId).catch(() => []), DB.getProject(product.projectId), DB.listMovements(product.id), DB.listPeople(),
+      entry && !xEdit ? [] : DB.listProjects(), entry && !xEdit ? null : inventoryItems(),
     ]);
     const today = toDateInput();
     const base = bucketsWithout(moves, entry);
@@ -445,20 +466,42 @@
     if (entry && !sources.some(b => same(b, entry.location, entry.owner))) sources.push({ location: entry.location || '', owner: entry.owner || '', qty: 0 });
     const startFrom = entry ? sources.findIndex(b => same(b, entry.location, entry.owner)) : null;
     const startDate = entry ? toDateInput(new Date(entry.at)) : today;
+    // Where it can go: this project first, then the other projects (with this product's copy
+    // there, if any). Editing a move between projects keeps its project.
+    const item = inv?.items.find(i => i.key === invKey(product));
+    const copyIn = (pid) => item?.rows.find(r => r.project.id === pid) || null;
+    let targets = [{ project, product, moves, base }];
+    let peer = null;
+    if (xEdit) {
+      const c = copyIn(entry.peerProjectId);
+      peer = c?.moves.find(m => m.id === entry.peerId) || null;
+      targets = [{ project: c?.project || { id: entry.peerProjectId, name: otherProj(entry) }, product: c?.product || null, moves: c?.moves || [],
+        base: bucketsWithout(c?.moves || [], peer) }];
+    } else if (!entry) {
+      for (const pr of projects.filter(x => x.id !== product.projectId)) {
+        const c = copyIn(pr.id);
+        targets.push({ project: pr, product: c?.product || null, moves: c?.moves || [], base: DB.bucketsOf(c?.moves || []) });
+      }
+    }
+    const projOpt = (t, i) => `<option value="${i}">${esc(t.project.name)} ${t.product === product ? '(this project)' : t.product ? `(${N(t.product.stock)} in stock)` : '(new here)'}</option>`;
+    const toPicks = (t, l, o) => `${locPick(t.project, l)}${ownPick(t.project, o)}`;
     return new Promise((resolve) => {
-      sheet(`<h3>${entry ? 'Edit move' : 'Move stock'}</h3>
+      sheet(`<h3>${xEdit ? 'Edit move between projects' : entry ? 'Edit move' : 'Move stock'}</h3>
         <p class="desc" style="margin-top:-8px">${esc(productName(product))}</p>
         <form class="move-form">
-          ${projChoiceHtml(choices, product)}
+          ${projChoiceHtml(choices, product, 'From project')}
           ${dateHtml(startDate, today)}
           ${personHtml(people, entry)}
           ${fromHtml(sources, startFrom)}
           <div class="to-group">
             <div class="to-lbl">Move to</div>
-            ${locPick(project, entry ? (entry.toLocation || '') : null)}
-            ${ownPick(project, entry ? (entry.toOwner || '') : null)}
+            ${targets.length > 1 || xEdit ? `<label class="field"><span>Project</span>
+              <select class="input" name="toProj" ${xEdit ? 'disabled' : ''}>${targets.map(projOpt).join('')}</select></label>` : ''}
+            <div class="card banner xnote" hidden></div>
+            <div class="to-picks">${toPicks(targets[0], entry ? (xEdit ? entry.peerLocation || '' : entry.toLocation || '') : null,
+              entry ? (xEdit ? entry.peerOwner || '' : entry.toOwner || '') : null)}</div>
           </div>
-          ${qtyHtml('Quantity moved', entry ? entry.qty : 1)}
+          ${qtyHtml('Quantity moved', entry ? mvQty(entry) : 1)}
           <div class="preview" aria-live="polite"></div>
           ${noteHtml(entry?.note, 'e.g. loaded on truck for site')}
           <div class="actions">
@@ -468,53 +511,79 @@
         </form>`,
         (el, close) => {
           const f = el.querySelector('form');
-          const preview = el.querySelector('.preview');
+          const preview = el.querySelector('.preview'), xnote = el.querySelector('.xnote'), picks = el.querySelector('.to-picks');
           const from = () => sources[parseInt(f.elements.from.value, 10)] || null;
+          const tgt = () => targets[f.elements.toProj && !xEdit ? +f.elements.toProj.value : 0];
+          const other = () => xEdit || tgt().product !== product;
           // Owner usually stays the same when stock moves: follow the "from" owner until picked.
           let ownerTouched = !!entry;
-          f.elements.own.addEventListener('change', () => { ownerTouched = true; });
-          const draw = () => {
-            const n = qty(), fr = from(), l = readPick(f, 'loc'), o = readPick(f, 'own');
-            const lines = [];
-            if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(fr.qty - n)}</b>`);
-            if (l != null && o != null) { const t = qtyAt(base, l, o); lines.push(`${esc(placeLabel(l, o))}: <b>${t}</b> → <b>${t + n}</b>`); }
-            lines.push(`Total stays <b>${N(product.stock)}</b>`);
-            preview.innerHTML = lines.join('<br>');
-          };
-          f.elements.from.onchange = () => {
-            const fr = from();
-            const sel = f.elements.own;
+          const followOwner = () => {
+            const fr = from(), sel = f.elements.own;
             if (fr && !ownerTouched && fr.owner && [...sel.options].some(op => op.value === fr.owner)) {
               sel.value = fr.owner; f.elements.ownNew.hidden = true;
             }
+          };
+          const wireTo = (scope) => { f.elements.own.addEventListener('change', () => { ownerTouched = true; }); wirePicks(scope, draw); };
+          const draw = () => {
+            const n = qty(), fr = from(), l = readPick(f, 'loc'), o = readPick(f, 'own'), t = tgt();
+            const lines = [];
+            if (other()) {
+              const srcTot = product.stock - (entry ? entry.delta : 0), tTot = (t.product?.stock || 0) - (peer ? peer.delta : 0);
+              lines.push(`<b>${esc(project?.name || '')}</b>: <b>${N(srcTot)}</b> → <b class="${fr && fr.qty - n < 0 ? 'bad' : ''}">${N(srcTot - n)}</b>`);
+              if (fr) lines.push(`<span class="pv-sub">${esc(placeLabel(fr.location, fr.owner))}: ${N(fr.qty)} → ${N(fr.qty - n)}</span>`);
+              lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(tTot + n)}</b>`);
+              if (l != null && o != null) { const q = qtyAt(t.base, l, o); lines.push(`<span class="pv-sub">${esc(placeLabel(l, o))}: ${N(q)} → ${N(q + n)}</span>`); }
+            } else {
+              if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(fr.qty - n)}</b>`);
+              if (l != null && o != null) { const q = qtyAt(base, l, o); lines.push(`${esc(placeLabel(l, o))}: <b>${N(q)}</b> → <b>${N(q + n)}</b>`); }
+              lines.push(`Total stays <b>${N(product.stock)}</b>`);
+            }
+            preview.innerHTML = lines.join('<br>');
+          };
+          const setTarget = () => {
+            const t = tgt();
+            xnote.hidden = !!t.product || xEdit;
+            if (!xnote.hidden) xnote.innerHTML = `${esc(productName(product))} isn't in <b>${esc(t.project.name)}</b> yet. It will be added there with the same description, photos and barcode.`;
+            if (xEdit) return;
+            // keep what was picked when the name is on the list (lists are app-wide)
+            const l = readPick(f, 'loc'), o = readPick(f, 'own');
+            picks.innerHTML = toPicks(t, l, o);
+            wireTo(picks);
+            if (o == null) followOwner();
             draw();
           };
+          f.elements.from.onchange = () => { followOwner(); draw(); };
           applyVals(f, keep);
           const qty = wireCommon(el, f, notes, draw);
-          wirePicks(el, draw);
+          wireTo(el);
           wireProjChoice(f, choices, close, resolve, (p, o) => moveSheet(p, null, o));
+          if (f.elements.toProj && !xEdit) f.elements.toProj.onchange = setTarget;
+          if (xEdit) setTarget();
           if (startFrom == null && sources.length === 1) f.elements.from.onchange();
           draw();
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(null); };
           f.onsubmit = (e) => {
             e.preventDefault();
-            const fr = from(), l = readPick(f, 'loc'), o = readPick(f, 'own'), n = qty();
+            const fr = from(), l = readPick(f, 'loc'), o = readPick(f, 'own'), n = qty(), t = tgt();
             if (readPick(f, 'who') == null) { toast(WHO_MSG); return; }
             if (!fr) { toast('Choose where it comes from'); return; }
             if (l == null) { toast('Choose or type where it goes'); return; }
             if (o == null) { toast('Choose or type a product owner'); return; }
             const person = readPick(f, 'who');
             if (person == null) { toast(WHO_MSG); return; }
-            if (fr.location === l && fr.owner === o) { toast('Pick a different storage location or product owner to move to'); return; }
+            if (!other() && fr.location === l && fr.owner === o) { toast('Pick a different storage location, product owner or project to move to'); return; }
             if (n < 1) { toast('Enter a quantity of 1 or more'); return; }
             if (n > fr.qty) { toast(`Only ${N(fr.qty)} at ${placeLabel(fr.location, fr.owner)}`); f.elements.qty.value = Math.max(1, fr.qty); draw(); return; }
             const d = readDate(f, today, entry, startDate);
             if (!d) return;
-            const dip = dipMsg(moves, entry, { kind: 'move', delta: 0, qty: n, at: d.at, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o });
+            const cand = other() ? { kind: 'xout', delta: -n, at: d.at, location: fr.location, owner: fr.owner }
+              : { kind: 'move', delta: 0, qty: n, at: d.at, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o };
+            const dip = dipMsg(moves, entry, cand);
             if (dip) { toast(dip); return; }
             if (!entry) lastPerson.set(person);
             close();
-            resolve({ kind: 'move', qty: n, ...d, note: f.elements.note.value, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o, person, product });
+            const common = { qty: n, ...d, note: f.elements.note.value, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o, person, product };
+            resolve(other() ? { kind: 'xfer', ...common, toProjectId: t.project.id, toProductId: t.product?.id || null, toName: t.project.name } : { kind: 'move', ...common });
           };
         }, { still });
     });
@@ -575,57 +644,92 @@
     });
   }
 
-  const entryPlaceHtml = (m) => m.kind === 'move'
-    ? `${placeHtml(m.location, m.owner)} → ${placeHtml(m.toLocation, m.toOwner)}`
+  const entryPlaceHtml = (m) => m.kind === 'move' ? `${placeHtml(m.location, m.owner)} → ${placeHtml(m.toLocation, m.toOwner)}`
+    : m.kind === 'xout' ? `From ${placeHtml(m.location, m.owner)} → ${placeHtml(m.peerLocation, m.peerOwner)}`
+    : m.kind === 'xin' ? `From ${placeHtml(m.peerLocation, m.peerOwner)} → ${placeHtml(m.location, m.owner)}`
     : placeHtml(m.location, m.owner);
 
+  /** Stock before and after one entry, from a product's entries (any order). */
+  function balanceAt(moves, id) {
+    const list = moves.slice().sort((a, b) => b.at.localeCompare(a.at) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+    let bal = list.reduce((t, m) => t + m.delta, 0);
+    for (const m of list) { const after = bal; bal -= m.delta; if (m.id === id) return { before: bal, after }; }
+    return null;
+  }
+
   /** Details of one History entry, with Edit and Delete. */
-  function entrySheet(product, m, before, after) {
+  async function entrySheet(product, m, before, after) {
     const edits = m.edits || [];
-    const isMove = m.kind === 'move';
-    sheet(`<h3>${moveLabel(m)} ${N(isMove ? m.qty : Math.abs(m.delta))}</h3>
+    const isMove = m.kind === 'move', xf = isXfer(m);
+    // 1.30: a move between projects shows both ends; Edit and Delete change both projects.
+    let peer = null, peerBal = null, srcP = product, out = m;
+    if (xf) {
+      const pm = await DB.listMovements(m.peerProductId).catch(() => []);
+      peer = pm.find(x => x.id === m.peerId) || null;
+      if (peer) peerBal = balanceAt(pm, peer.id);
+      if (m.kind === 'xin' && peer) { out = peer; srcP = await DB.getProduct(m.peerProductId); }
+    }
+    const here = PNAME[m.projectId] || 'This project', there = otherProj(m);
+    const [fromProj, toProj] = m.kind === 'xout' ? [here, there] : [there, here];
+    const fromPlace = m.kind === 'xout' ? placeHtml(m.location, m.owner) : placeHtml(m.peerLocation, m.peerOwner);
+    const toPlace = m.kind === 'xout' ? placeHtml(m.peerLocation, m.peerOwner) : placeHtml(m.location, m.owner);
+    // For each earlier version: "from"/"to" place of a move, the one place of anything else.
+    const sides = (e) => m.kind === 'move' ? [[e.location, e.owner], [e.toLocation, e.toOwner]]
+      : m.kind === 'xout' ? [[e.location, e.owner], [e.peerLocation, e.peerOwner]]
+      : m.kind === 'xin' ? [[e.peerLocation, e.peerOwner], [e.location, e.owner]] : [[e.location, e.owner]];
+    const q = (e) => isMove ? e.qty : xf ? Math.abs(e.delta) : e.delta;
+    sheet(`<h3>${xf ? `Moved ${N(mvQty(m))} between projects` : `${moveLabel(m)} ${N(mvQty(m))}`}</h3>
       <dl class="entry">
         <dt>Date</dt><dd>${esc(fmtWhen(m.at, m.dateOnly))}</dd>
-        ${isMove ? `<dt>From</dt><dd>${placeHtml(m.location, m.owner)}</dd><dt>To</dt><dd>${placeHtml(m.toLocation, m.toOwner)}</dd>`
+        ${xf ? `<dt>From</dt><dd><b>${esc(fromProj)}</b><br>${fromPlace}</dd><dt>To</dt><dd><b>${esc(toProj)}</b><br>${toPlace}</dd>`
+          : isMove ? `<dt>From</dt><dd>${placeHtml(m.location, m.owner)}</dd><dt>To</dt><dd>${placeHtml(m.toLocation, m.toOwner)}</dd>`
           : `<dt>Storage Location</dt><dd>${nameHtml(m.location)}</dd><dt>Product Owner</dt><dd>${nameHtml(m.owner)}</dd>`}
         <dt>Team Member</dt><dd>${nameHtml(m.person)}</dd>
-        <dt>Total</dt><dd>${N(before)} → ${N(after)}</dd>
+        ${xf ? `<dt>${esc(here)}</dt><dd>${N(before)} → ${N(after)}</dd>${peerBal ? `<dt>${esc(there)}</dt><dd>${N(peerBal.before)} → ${N(peerBal.after)}</dd>` : ''}`
+          : `<dt>Total</dt><dd>${N(before)} → ${N(after)}</dd>`}
         <dt>Note</dt><dd>${m.note ? esc(m.note) : '<span class="muted">None</span>'}</dd>
       </dl>
+      ${xf ? `<p class="hint">${peer ? 'Editing or deleting this changes both projects.' : `The other half of this move is gone (its product or project was deleted). You can only delete this entry.`}</p>` : ''}
       ${edits.length ? `<h2 class="section">Edited ${plural(edits.length, 'time')}</h2>
         <ul class="edits">${edits.slice().reverse().map((e, i, arr) => {
           const next = i === 0 ? m : arr[i - 1];
           const diffs = [];
-          if (isMove ? e.qty !== next.qty : e.delta !== next.delta) diffs.push(isMove ? `quantity ${e.qty} → ${next.qty}` : `quantity ${signed(e.delta)} → ${signed(next.delta)}`);
+          const two = isMove || xf;
+          if (q(e) !== q(next)) diffs.push(two ? `quantity ${N(q(e))} → ${N(q(next))}` : `quantity ${signed(e.delta)} → ${signed(next.delta)}`);
           if (e.at !== next.at) diffs.push(`date ${esc(fmtWhen(e.at, e.dateOnly))} → ${esc(fmtWhen(next.at, next.dateOnly))}`);
-          if ((e.location || '') !== (next.location || '')) diffs.push(`${isMove ? 'from ' : ''}storage location ${esc(e.location || NOT_SET)} → ${esc(next.location || NOT_SET)}`);
-          if ((e.owner || '') !== (next.owner || '')) diffs.push(`${isMove ? 'from ' : ''}product owner ${esc(e.owner || NOT_SET)} → ${esc(next.owner || NOT_SET)}`);
-          if (isMove && (e.toLocation || '') !== (next.toLocation || '')) diffs.push(`to storage location ${esc(e.toLocation || NOT_SET)} → ${esc(next.toLocation || NOT_SET)}`);
-          if (isMove && (e.toOwner || '') !== (next.toOwner || '')) diffs.push(`to product owner ${esc(e.toOwner || NOT_SET)} → ${esc(next.toOwner || NOT_SET)}`);
+          const [a, b] = [sides(e), sides(next)];
+          a.forEach(([l, o], k) => {
+            const [l2, o2] = b[k], pre = two ? (k ? 'to ' : 'from ') : '';
+            if ((l || '') !== (l2 || '')) diffs.push(`${pre}storage location ${esc(l || NOT_SET)} → ${esc(l2 || NOT_SET)}`);
+            if ((o || '') !== (o2 || '')) diffs.push(`${pre}product owner ${esc(o || NOT_SET)} → ${esc(o2 || NOT_SET)}`);
+          });
           if ((e.person || '') !== (next.person || '')) diffs.push(`team member ${esc(e.person || NOT_SET)} → ${esc(next.person || NOT_SET)}`);
           if ((e.note || '') !== (next.note || '')) diffs.push(`note “${esc(e.note || '')}” → “${esc(next.note || '')}”`);
           return `<li><span class="muted">${esc(fmtWhen(e.editedAt))}:</span> ${diffs.join('; ') || 'no change'}</li>`;
         }).join('')}</ul>` : ''}
       <div class="actions">
         <button class="btn danger" data-a="del">Delete</button>
-        <button class="btn primary" data-a="edit">Edit</button>
+        ${xf && !peer ? '' : '<button class="btn primary" data-a="edit">Edit</button>'}
       </div>
       <button class="btn ghost wide" data-close>Close</button>`,
       (el, close) => {
         el.querySelector('[data-close]').onclick = close;
-        el.querySelector('[data-a=edit]').onclick = async () => {
+        const ed = el.querySelector('[data-a=edit]');
+        if (ed) ed.onclick = async () => {
           close();
-          const r = isMove ? await moveSheet(product, m) : await movementSheet(product, m.delta > 0 ? 'in' : 'out', m);
+          const r = xf ? await moveSheet(srcP, out) : isMove ? await moveSheet(product, m) : await movementSheet(product, m.delta > 0 ? 'in' : 'out', m);
           if (!r) return;
           try {
-            const { changed } = await DB.updateMovement(m.id, r);
+            const { changed } = xf ? await DB.updateTransfer(out.id, r) : await DB.updateMovement(m.id, r);
             toast(changed ? 'Entry updated' : 'No changes');
           } catch (err) { toast(err.code === 'NEGATIVE' ? `Can't save: ${err.message}` : 'Could not save'); }
           render();
         };
         el.querySelector('[data-a=del]').onclick = async () => {
           close();
-          const body = isMove ? `The ${N(m.qty)} moved go back to ${placeLabel(m.location, m.owner)}, and the entry is removed from History.`
+          const body = xf ? (peer ? `The ${N(mvQty(m))} moved go back to ${placeLabel(out.location, out.owner)} in ${fromProj}, and the entry is removed from History in both projects.`
+              : `Stock at ${placeLabel(m.location, m.owner)} will change by ${signed(-m.delta)} to undo it, and the entry is removed from History.`)
+            : isMove ? `The ${N(m.qty)} moved go back to ${placeLabel(m.location, m.owner)}, and the entry is removed from History.`
             : `Stock at ${placeLabel(m.location, m.owner)} will change by ${signed(-m.delta)} to undo it, and the entry is removed from History.`;
           if (await confirmSheet('Delete this entry?', body)) {
             try { await DB.deleteMovement(m.id); toast('Entry deleted'); }
@@ -1752,6 +1856,7 @@
   async function stockAction(dir, product, choices = null) {
     const r = dir === 'move' ? await moveSheet(product, null, { choices }) : await movementSheet(product, dir, null, { choices });
     if (!r) return;
+    if (r.kind === 'xfer') return transferAction(r, choices);
     const { lowStockAt, product: target, ...entry } = r;
     if (choices) ss.set('invLastProj', target.projectId);
     let pid = target.id, created = false, res;
@@ -1784,15 +1889,36 @@
       } },
     ]);
   }
+  /** 1.30: saves a move to another project, then a toast with Undo (which takes it out of both). */
+  async function transferAction(r, choices) {
+    const { product: src, toName, kind, ...data } = r;
+    if (choices) ss.set('invLastProj', src.projectId);
+    let res;
+    try { res = await DB.addTransfer({ productId: src.id, ...data }); }
+    catch (err) { toast(err.code === 'NEGATIVE' ? `Can't save: ${err.message}` : 'Could not save'); render(); return; }
+    render();
+    if (!res.movement) return;
+    const fromName = PNAME[src.projectId] || 'this project';
+    toast(`Moved ${N(r.qty)} to ${toName} · ${N(res.product.stock)} left in ${fromName}`, [
+      { label: 'Undo', run: async () => {
+        try {
+          await DB.deleteMovement(res.movement.id);
+          if (res.created) await DB.deleteProduct(res.created.id);
+          toast('Undone');
+        } catch (err) { toast(err.code === 'NEGATIVE' ? `Can't undo: ${err.message}` : 'Could not undo'); }
+        render();
+      } },
+    ]);
+  }
   const actionsHtml = (canTake) => `<div class="move-actions three">
       <button class="btn out" data-act="out" ${canTake ? '' : 'disabled'}>− Remove</button>
       <button class="btn" data-act="move" ${canTake ? '' : 'disabled'}>⇄ Move</button>
       <button class="btn in" data-act="in">+ Add</button>
     </div>`;
   const histItemHtml = (m, extra = '') => `
-        <div class="d ${m.kind === 'move' ? 'mv' : m.delta > 0 ? 'in' : 'out'}">${m.kind === 'move' ? `⇄${N(m.qty)}` : signed(m.delta)}</div>
+        ${badgeHtml(m)}
         <div class="grow" style="flex:1;min-width:0">
-          <div class="what">${moveLabel(m)} ${N(m.kind === 'move' ? m.qty : Math.abs(m.delta))}${m.editedAt ? ' <span class="tag">edited</span>' : ''}${extra}</div>
+          <div class="what">${entryWhat(m)}${m.editedAt ? ' <span class="tag">edited</span>' : ''}${extra}</div>
           <div class="when">${esc(fmtWhen(m.at, m.dateOnly))}</div>
           <div class="where">${entryPlaceHtml(m)}</div>
           ${m.person ? `<div class="who">By ${esc(m.person)}</div>` : ''}
@@ -2231,7 +2357,7 @@
       if (!m.person || !prod[m.productId] || !proj[m.projectId]) continue;
       const u = use[m.person] || (use[m.person] = { entries: 0, added: 0, removed: 0, moved: 0, last: '', moves: [] });
       u.entries++;
-      if (m.kind === 'move') u.moved += m.qty; else if (m.delta > 0 && m.kind === 'in') u.added += m.delta; else if (m.kind === 'out') u.removed -= m.delta;
+      if (m.kind === 'move' || m.kind === 'xout') u.moved += mvQty(m); else if (m.delta > 0 && m.kind === 'in') u.added += m.delta; else if (m.kind === 'out') u.removed -= m.delta;
       if (m.at > u.last) u.last = m.at;
       u.moves.push({ m, product: prod[m.productId], project: proj[m.projectId] });
     }
@@ -3025,7 +3151,7 @@
   const csvFile = (name, rows) => new File(['﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'], name, { type: 'text/csv' });
   const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const orName = (n) => n || NOT_SET;
-  const kindWord = (m) => m.kind === 'count' ? 'Count correction' : m.kind === 'move' ? 'Moved' : m.delta > 0 ? 'Added' : 'Removed';
+  const kindWord = moveLabel;
 
   async function makeCsvFiles(projectId, which) {
     const data = await DB.exportAll();
@@ -3064,10 +3190,8 @@
       all.sort((a, b) => chrono(a.m, b.m));
       for (const { m, p, after } of all) {
         const d = new Date(m.at);
-        const mv = m.kind === 'move';
         rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), pName[p.projectId], p.partNumber || '', p.description || '',
-          kindWord(m), mv ? m.qty : m.delta, orName(m.location), orName(m.owner),
-          mv ? orName(m.toLocation) : '', mv ? orName(m.toOwner) : '', orName(m.person), after, m.note || '', m.edits?.length ? 'Yes' : '']);
+          kindWord(m), ...csvMove(m), orName(m.person), after, m.note || '', m.edits?.length ? 'Yes' : '']);
       }
       files.push(csvFile(`inventory-history-${tag}-${toDateInput()}.csv`, rows));
     }
@@ -3188,6 +3312,7 @@
 
   const legsOf = (m) => m.kind === 'move'
     ? [{ l: m.location || '', o: m.owner || '', q: -m.qty, type: 'moveOut' }, { l: m.toLocation || '', o: m.toOwner || '', q: m.qty, type: 'moveIn' }]
+    : isXfer(m) ? [{ l: m.location || '', o: m.owner || '', q: m.delta, type: m.kind === 'xout' ? 'moveOut' : 'moveIn' }]   // 1.30: not added or used
     : [{ l: m.location || '', o: m.owner || '', q: m.delta, type: m.kind === 'count' ? 'count' : m.delta > 0 ? 'in' : 'out' }];
   const newAcc = () => ({ start: 0, added: 0, used: 0, count: 0, movedIn: 0, movedOut: 0, end: 0, entries: 0, lastUsed: null, _e: new Set() });
   function addLeg(a, leg, m) {
@@ -3496,11 +3621,10 @@
       ${secs.entries ? `<h2 class="section">Every entry (${r.entries.length})</h2>
       ${r.entries.length ? `<ul class="card hist rentries">${r.entries.map(m => {
         const p = r.pById[m.productId];
-        const mv = m.kind === 'move';
         return `<li>
-          <div class="d ${mv ? 'mv' : m.delta > 0 ? 'in' : 'out'}">${mv ? `⇄${N(m.qty)}` : signed(m.delta)}</div>
+          ${badgeHtml(m)}
           <div style="flex:1;min-width:0">
-            <div class="what">${moveLabel(m)} ${N(mv ? m.qty : Math.abs(m.delta))} · ${esc(productName(p))}</div>
+            <div class="what">${entryWhat(m)} · ${esc(productName(p))}</div>
             <div class="when">${esc(fmtWhen(m.at, m.dateOnly))}${many ? ` · ${esc(r.pName[m.projectId])}` : ''}</div>
             <div class="where">${entryPlaceHtml(m)}</div>
             <div class="who">By ${nameHtml(m.person)}</div>
@@ -3885,10 +4009,9 @@
         ...info.cols.map(k => x.n[k[0]]), ...(info.sameWay ? [info.cols.filter(k => k[0] !== 'count').reduce((b, k) => b + x.n[k[0]], 0)] : [])]);
       rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']);
       for (const { m, p } of r.found) {
-        const d = new Date(m.at), mv = m.kind === 'move';
+        const d = new Date(m.at);
         rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),
-          mv ? m.qty : m.delta, orName(m.location), orName(m.owner), mv ? orName(m.toLocation) : '', mv ? orName(m.toOwner) : '',
-          orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
+          ...csvMove(m), orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
       }
       const files = [csvFile(`${fileBase()}.csv`, rows)];
       fileReadySheet(files, {
@@ -3967,10 +4090,9 @@
     if (secs.entries) {
       const ent = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']];
       for (const m of r.entries.slice().reverse()) {
-        const p = r.pById[m.productId], d = new Date(m.at), mv = m.kind === 'move';
+        const p = r.pById[m.productId], d = new Date(m.at);
         ent.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),
-          mv ? m.qty : m.delta, orName(m.location), orName(m.owner), mv ? orName(m.toLocation) : '', mv ? orName(m.toOwner) : '',
-          orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
+          ...csvMove(m), orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
       }
       files.push(csvFile(`${base} - entries.csv`, ent));
     }
@@ -4238,6 +4360,8 @@
         `<b>Remove</b> asks where the stock comes from, and won't take more than that spot holds.`,
         `A past date can't take stock from a spot before it got there. If you see that message, pick a later date, or change the date the stock was added (tap that entry in History, then <b>Edit</b>).`,
         `<b>Move</b> takes stock from one storage location or product owner to another (for example Bin A to the truck, or to a new owner). The total stays the same; History shows one "Moved" entry.`,
+        `<b>Move to another project</b> (leftover stock going to a new job): in <b>Move</b>, under <b>Move to</b>, pick the <b>Project</b>, then the storage location and product owner there. If the product isn't in that project yet, it's added there with the same description, photos and barcode (the low-stock warning starts off).`,
+        `A move between projects shows in both Histories: "Moved 10 to Eastside" in one and "Moved 10 from Westgate" in the other. Tap either one to see both ends. <b>Edit</b>, <b>Delete</b> and <b>Undo</b> change both projects. Reports count it as moved out and moved in, not as added or used.`,
         `Each form shows the stock there and the total after the change.`,
         `Add, Remove, Move and Correct stock count ask which <b>Team Member</b> is doing it. Pick a name or choose <b>+ New team member…</b>. Your last pick is filled in next time.`,
         `Made a mistake? Tap <b>Undo</b> at the bottom right after saving.`]],
