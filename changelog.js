@@ -18,7 +18,7 @@ window.CHANGELOG = [
       'Tap a Storage Location or Product Owner on a product page to open its page under Lists.',
       'Team Members now have their own page (Lists › Team Members › tap a name): how much they added, removed and moved, their latest entries, and a Search button. Rename and Remove are in its ⋮ menu.',
       'Inside a project there is now a Filters button next to the search box: Storage Location, Product Owner and Sort by.',
-      'Reports: in Stock on hand each product gets its own line with the numbers under it, so it is easier to read. Tap a product there or in the Reorder list to open it.',
+      'Reports: in Stock on hand, each number (In stock, Low at, Left before low and so on) is on its own labelled line under each product, so you never have to look back at the top of a long list. Tap a product there or in the Reorder list to open it.',
       'Product owners show two letters (OS for Our stock, OF for Owner furnished) so they don\'t look the same.',
     ],
   },

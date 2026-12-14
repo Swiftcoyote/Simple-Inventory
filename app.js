@@ -3402,20 +3402,26 @@
     // 1.18: the Added, Used and In stock columns each have a checkbox
     const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock;
     const cL = secs.colLow, cR = secs.colLeft && showStock;   // 1.20
-    const nCols = [cA, cU, cE, cL, cR].filter(Boolean).length;
     const leftTxt = (n) => n == null ? '–' : n > 0 ? `+${N(n)}` : n < 0 ? `−${N(-n)}` : '0';
     const stockHtml = () => `<h2 class="section">Stock on hand</h2>
-      ${r.simple.length ? `<div class="card tcard"><table class="stbl">
-        <thead><tr><th></th>${cA ? '<th class="n">Added</th>' : ''}${cU ? '<th class="n">Used</th>' : ''}${cE ? '<th class="n">In stock</th>' : ''}${cL ? '<th class="n">Low at</th>' : ''}${cR ? '<th class="n">Left<br>before low</th>' : ''}</tr></thead>
+      ${r.simple.length ? `<div class="card tcard"><table class="stbl soh">
         <tbody>${r.simple.map(o => {
           const sub = [
             many && (cE || cL || cR) && o.projects.length ? `<div class="loc">${o.projects.map(([n, q, lo, lv]) => `${esc(n)}: ${lo ? `<b class="warn">${N(q)} ⚠</b>` : N(q)}${(cL || cR) && lv != null ? ` (low at ${N(lv)})` : ''}`).join(' · ')}</div>` : '',
             secs.locs && o.places.size ? `<div class="loc">📍 ${[...o.places].sort((a, b) => (a[0] === '') - (b[0] === '') || nat(a[0], b[0])).map(([l, q]) => `${esc(l || NOT_SET)}: ${N(q)}`).join(' · ')}</div>` : '',
           ].join('');
-          // 1.28: product on its own full-width line, numbers on the line under it, so the
-          // description isn't squeezed into a narrow column. Tap a product to open it.
+          // 1.28: the product on top, then each number on its own labelled line under it,
+          // so a long list never needs the column titles at the top. Tap a product to open it.
           const goTo = o.copies > 1 || many ? `#/inventory/${encodeURIComponent(invKey(o.product))}` : `#/i/${o.product.id}`;
-          return `<tr class="pr tap" data-go="${goTo}">${pCell(o.product, sub).replace('<td>', `<td colspan="${nCols + 1}">`)}</tr><tr class="nr tap" data-go="${goTo}"><td></td>${cA ? `<td class="n">${N(o.added)}</td>` : ''}${cU ? `<td class="n">${N(o.used)}</td>` : ''}${cE ? `<td class="n ${o.low && !many ? 'warn' : ''}">${N(o.end)}${o.low && !many ? ' ⚠' : ''}</td>` : ''}${cL ? `<td class="n">${o.lowAt != null ? N(o.lowAt) : o.levels.length ? '<span class="rp-ds">by<br>project</span>' : '–'}</td>` : ''}${cR ? `<td class="n ${o.left != null && o.left <= 0 ? 'warn' : ''}">${leftTxt(o.left)}</td>` : ''}</tr>`;
+          const line = (label, val, cls = '') => `<div class="kv"><span>${label}</span><b class="${cls}">${val}</b></div>`;
+          const lines = [
+            cA ? line('Added', N(o.added)) : '',
+            cU ? line('Used', N(o.used)) : '',
+            cE ? line('In stock', `${N(o.end)}${o.low && !many ? ' ⚠' : ''}`, o.low && !many ? 'warn' : '') : '',
+            cL ? line('Low at', o.lowAt != null ? N(o.lowAt) : o.levels.length ? 'set in each project' : '–') : '',
+            cR ? line('Left before low', leftTxt(o.left), o.left != null && o.left <= 0 ? 'warn' : '') : '',
+          ].join('');
+          return `<tr class="tap" data-go="${goTo}">${pCell(o.product, sub + (lines ? `<div class="kvs">${lines}</div>` : ''))}</tr>`;
         }).join('')}</tbody></table></div>
         ${cE && r.simple.some(o => o.low) ? `<p class="hint">⚠ = at or below its low-stock warning${many ? ' in that project' : ''}.</p>` : ''}
         ${cL || cR ? `<p class="hint">${cL ? 'Low at = the low-stock warning number. ' : ''}${cR ? `Left before low = in stock minus Low at${many ? ', for the project closest to its warning' : ''}; 0 or less is in red. ` : ''}– = no warning set.</p>` : ''}`
@@ -4228,7 +4234,7 @@
         `Pick a project or All projects, and the dates from the <b>Dates</b> list.`,
         `<b>As of a day</b> shows the stock at the end of one day (tap <b>Today</b> for right now). Added and used need a date range, so they are greyed out.`,
         `<b>What's in the report:</b> tick the sections you want: Reorder list, Totals, Stock on hand, Used each month, By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers it.`,
-        `Stock on hand columns: <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b>, <b>Left before low</b>. Also <b>Closest to low first</b> and <b>Show storage locations</b>.`,
+        `Stock on hand: tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b>. Each one shows on its own labelled line under each product. Also <b>Closest to low first</b> and <b>Show storage locations</b>.`,
         `Tap <b>Filters</b> for one storage location, product owner, team member or product.`,
         `Tap a product in the Reorder list or Stock on hand to open it.`,
         `Tap <b>Preview report</b> to see the PDF page.`,
