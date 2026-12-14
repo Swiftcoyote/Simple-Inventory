@@ -3427,6 +3427,7 @@
           const notes = [
             cE && r.simple.some(o => o.low) ? `<b>⚠</b> = at or below its low-stock warning${many ? ' in that project' : ''}.` : '',
             cL ? '<b>Low at</b> = the low-stock warning number.' : '',
+            cL && r.simple.some(o => o.lowAt == null && o.levels.length) ? '<b>set in each project</b> = the projects have different warning numbers, shown under the product name.' : '',
             cR ? `<b>Left before low</b> = in stock minus Low at${many ? ', for the project closest to its warning' : ''}. 0 or less is in red.` : '',
             cL || cR ? '<b>–</b> = no warning set.' : '',
           ].filter(Boolean);
