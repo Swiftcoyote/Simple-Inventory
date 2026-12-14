@@ -4,6 +4,25 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.28', build: 31, date: '2026-12-14',
+    title: 'Fixes from the full app review',
+    changes: [
+      'Fixed: big quantities no longer break onto two lines in the Storage Location tables on product pages (1210 used to show as 12 over 10).',
+      'Fixed: a Remove or Move dated before the stock arrived is stopped, so stock can no longer go below 0 in History or in As of a day reports. Pick a later date, or change the date the stock was added.',
+      'Fixed: the Stock & reorder report starts on As of today the first time you open Reports.',
+      'Fixed: the red Low tag is no longer cut off. In the lists it now sits under the count.',
+      'Big numbers have commas, like 10,553, everywhere on screen. Spreadsheets (CSV) stay plain numbers.',
+      'Long part numbers and long project names wrap onto a second line instead of being cut off.',
+      'The products and units line above the lists is on two short lines, so it fits.',
+      'Projects tab: tap the red “1 low” to open that project with only its low-stock products showing.',
+      'Tap a Storage Location or Product Owner on a product page to open its page under Lists.',
+      'Team Members now have their own page (Lists › Team Members › tap a name): how much they added, removed and moved, their latest entries, and a Search button. Rename and Remove are in its ⋮ menu.',
+      'Inside a project there is now a Filters button next to the search box: Storage Location, Product Owner and Sort by.',
+      'Reports: in Stock on hand each product gets its own line with the numbers under it, so it is easier to read. Tap a product there or in the Reorder list to open it.',
+      'Product owners show two letters (OS for Our stock, OF for Owner furnished) so they don\'t look the same.',
+    ],
+  },
+  {
     version: '1.27', build: 30, date: '2026-12-14',
     title: 'Simpler Help',
     changes: [

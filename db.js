@@ -259,6 +259,36 @@ const DB = (() => {
     e.code = 'NEGATIVE'; return e;
   }
 
+  /** 1.28: walks entries in date order and returns the first time a place goes below 0
+   *  that it didn't already in `prev` (so old data that is already off never blocks an
+   *  unrelated change): { location, owner, qty, at, dateOnly } or null. This stops a
+   *  back-dated removal (or move) from taking stock before it was there. */
+  function firstNewDip(prev, next) {
+    const order = (a, b) => a.at.localeCompare(b.at) || (a.createdAt || '').localeCompare(b.createdAt || '');
+    const walk = (moves, onStep) => {
+      const run = new Map();
+      const add = (l, o, n, m) => {
+        const k = `${l || ''}\u0001${o || ''}`;
+        const q = (run.get(k) || 0) + n; run.set(k, q);
+        if (n < 0) return onStep(k, q, l || '', o || '', m);
+      };
+      for (const m of moves.slice().sort(order)) {
+        const r = m.kind === 'move' ? add(m.location, m.owner, -m.qty, m) ?? add(m.toLocation, m.toOwner, m.qty, m)
+          : add(m.location, m.owner, m.delta, m);
+        if (r) return r;
+      }
+      return null;
+    };
+    const lowest = new Map();
+    walk(prev, (k, q) => { if (q < (lowest.get(k) ?? 0)) lowest.set(k, q); });
+    return walk(next, (k, q, location, owner, m) => q < (lowest.get(k) ?? 0)
+      ? { location, owner, qty: q, at: m.at, dateOnly: !!m.dateOnly } : undefined);
+  }
+  function dipError(d) {
+    const e = new Error(`${placeName(d.location, d.owner)} would go below 0 (${d.qty}) on ${new Date(d.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`);
+    e.code = 'NEGATIVE'; e.dip = d; return e;
+  }
+
   /** Every stock change runs through here, in one transaction:
    *  fn({ p, moves, m0 }) returns { put: [entries], del: [ids], value }.
    *  The new entries are checked so no place goes below 0, then product.stock is set to
@@ -284,6 +314,8 @@ const DB = (() => {
     const next = moves.filter(m => !del.has(m.id) && !putIds.has(m.id)).concat(put);
     const neg = bucketsOf(next).find(b => b.qty < 0);
     if (neg) { tx.abort(); throw negativeError(neg); }
+    const dip = firstNewDip(moves, next);
+    if (dip) { tx.abort(); throw dipError(dip); }
     p.stock = next.reduce((a, m) => a + m.delta, 0);
     p.updatedAt = now();
     ps.put(p);
@@ -742,7 +774,7 @@ const DB = (() => {
     open, listProjects, getProject, saveProject, deleteProject, deleteProjects, deleteProducts, deleteAll,
     listProducts, getProduct, saveProduct, deleteProduct,
     listMovements, addMovement, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
-    bucketsOf, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
+    bucketsOf, firstNewDip, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
     listPeople, addPerson, renamePerson, removePerson,
     exportAll, replaceAll, beforeRestore,
