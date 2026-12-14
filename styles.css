@@ -784,3 +784,39 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .qr-box { display: flex; justify-content: center; margin: 4px 0 8px; }
 .qr-box .qr { width: min(72vw, 280px); height: auto; border-radius: 12px; }
 .qr-url { text-align: center; word-break: break-all; }
+
+/* ---------- 1.25: tidier layouts ---------- */
+/* Product page: part number as the heading, above the photos */
+.prod-title { margin: 2px 2px 12px; }
+.prod-title h2 { margin: 0; font-size: 26px; line-height: 1.2; font-weight: 750; word-break: break-word; }
+.prod-title p { margin: 4px 0 0; font-size: 16px; color: var(--text); opacity: .8; }
+/* Product lists: count, Low and the view switch on one row */
+.summary-row { flex-wrap: nowrap; }
+.summary-row .summary { flex: 1; min-width: 0; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-row .filter { flex: none; padding: 6px 10px; }
+.summary-row .view-switch { flex: none; margin-left: 0; }
+.summary-row .view-switch button { width: 38px; height: 34px; }
+/* Inventory tab: Filters button inside the search box */
+.search-wrap.two .search { padding-right: 102px; }
+.search-wrap .filt-btn {
+  position: absolute; right: 52px; top: 5px; bottom: 5px; width: 42px;
+  display: grid; place-items: center; border: 0; border-radius: 9px; padding: 0;
+  background: none; color: var(--muted);
+}
+.search-wrap .filt-btn.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.search-wrap .filt-btn:active { transform: scale(.95); }
+.filt-btn .badge {
+  position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 700; line-height: 18px; text-align: center;
+}
+.filt-btn .badge[hidden] { display: none; }
+.inv-filters[hidden] { display: none; }
+.filt-head { display: flex; align-items: center; justify-content: space-between; margin: 2px 0 10px; }
+.filt-head b { font-size: 15px; }
+/* Add inventory / New project button shrinks to a round + while scrolling down */
+.fab { transition: padding .18s, gap .18s; overflow: hidden; white-space: nowrap; }
+.fab .fab-txt { transition: opacity .12s; }
+.fab.mini { padding: 0 16px; gap: 0; }
+.fab.mini .fab-txt { display: none; }
+/* Reports: one Dates dropdown */
+.period-sel { margin-bottom: 10px; }

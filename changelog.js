@@ -4,6 +4,19 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.25', build: 28, date: '2026-12-14',
+    title: 'Tidier screens',
+    changes: [
+      'Product pages now start with the part number in big bold letters and the description under it, above the photos.',
+      'The Inventory tab product page says Inventory at the top, so the part number isn\'t shown twice.',
+      'Product lists fit more on screen: the count, the red Low button and the List / Big photos / Grid switch are now on one row.',
+      'On the Inventory tab, Filters and sort is now a small button in the search box, next to the barcode button. A number on it shows how many filters are on. Tap Done to hide them.',
+      'The Add inventory and New project buttons shrink to a round + while you scroll down, so they don\'t cover the products. They come back when you scroll up.',
+      'Reports: the date buttons are now one Dates list. Tap it and pick This week, Last month, As of a day and so on.',
+      'The version line at the bottom of the Projects screen is gone. It\'s in Settings › App.',
+    ],
+  },
+  {
     version: '1.24', build: 27, date: '2026-12-13',
     title: 'Tidier Settings, on two pages',
     changes: [

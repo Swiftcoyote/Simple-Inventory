@@ -1058,8 +1058,7 @@
           ${ICON.chev}
         </a>`).join('')}</div>`
       : `<div class="empty">${ICON.box}<b>No projects yet</b>Create a project to start tracking its inventory.</div>`}
-      <a class="app-version" href="#/settings/new">Simple Inventory · Version ${APP_VERSION} · Build ${APP_BUILD}<br><span>What's New</span></a>
-      <button class="fab" id="newProj">${ICON.plus}New project</button>
+      <button class="fab" id="newProj" aria-label="New project">${ICON.plus}<span class="fab-txt">New project</span></button>
     </div>`);
     frag.getElementById('newProj').onclick = async () => {
       const r = await projectSheet({ title: 'New project', name: '', okLabel: 'Create' });
@@ -1105,13 +1104,13 @@
         <div class="search-wrap"><input class="search" type="search" placeholder="Search part # or description" value="${esc(searchTerm)}" autocomplete="off" enterkeyhint="search">
           <button type="button" class="scan-btn" id="scanFind" aria-label="Scan to find a product">${ICON.barcode}</button></div>
         <div class="summary-row">
-          <div class="summary">${plural(products.length, 'product')} · ${plural(units, 'unit')} in stock</div>
-          ${lowCount ? `<button class="filter ${lowOnly ? 'on' : ''}" id="lowOnly" aria-pressed="${lowOnly}">Low stock only (${lowCount})</button>` : ''}
+          <div class="summary">${plural(products.length, 'product')} · ${plural(units, 'unit')}</div>
+          ${lowCount ? `<button class="filter ${lowOnly ? 'on' : ''}" id="lowOnly" aria-pressed="${lowOnly}">Low (${lowCount})</button>` : ''}
           ${viewSwitchHtml()}
         </div>
         <div class="list" id="plist"></div>`
       : `<div class="empty">${ICON.camera}<b>No products yet</b>Tap <i>Add inventory</i> to snap a photo and record a part.</div>`}
-      <button class="fab" id="newProd">${ICON.plus}Add inventory</button>
+      <button class="fab" id="newProd" aria-label="Add inventory">${ICON.plus}<span class="fab-txt">Add inventory</span></button>
     </div>`);
 
     const list = frag.getElementById('plist');
@@ -1742,9 +1741,8 @@
     const photos = productPhotos(p);
 
     const frag = h(`<div>
+      <div class="prod-title"><h2>${esc(p.partNumber || p.description || 'Untitled')}</h2>${p.partNumber && p.description ? `<p>${esc(p.description)}</p>` : ''}</div>
       ${galleryHtml(photos)}
-      <div class="rp-pn">${esc(p.partNumber || '—')}</div>
-      ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ''}
       <div class="card stockbox-wrap ${low ? 'is-low' : ''}">
         <div class="stockbox">
           <div><div class="lbl strong">In stock in this project${low ? ' <span class="tag low">Low</span>' : ''}</div>
@@ -1836,11 +1834,12 @@
 
     const frag = h(`<div>
       ${items.length ? `
-        <div class="search-wrap"><input class="search" type="search" placeholder="Search part #, description or project" value="${esc(st.q)}" autocomplete="off" enterkeyhint="search">
+        <div class="search-wrap two"><input class="search" type="search" placeholder="Search part #, description or project" value="${esc(st.q)}" autocomplete="off" enterkeyhint="search">
+          <button type="button" class="filt-btn ${nFilters() || st.filtOpen ? 'on' : ''}" id="filtBtn" aria-label="Filters and sort" aria-expanded="${!!st.filtOpen}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4"/></svg><span class="badge" ${nFilters() ? '' : 'hidden'}>${nFilters()}</span></button>
           <button type="button" class="scan-btn" id="scanFind" aria-label="Scan to find a product">${ICON.barcode}</button></div>
-        <form class="card rfilters inv-filters" autocomplete="off">
-          <details class="more-filters" ${nFilters() ? 'open' : ''}>
-            <summary>Filters and sort${nFilters() ? ` (${nFilters()})` : ''}</summary>
+        <form class="card rfilters inv-filters" autocomplete="off" ${st.filtOpen ? '' : 'hidden'}>
+          <div class="filt-head"><b>Filters and sort</b><button type="button" class="link-btn" data-a="done">Done</button></div>
+          <div class="more-filters">
             ${sel('proj', 'Project', projects.map(p => `<option value="${esc(p.id)}" ${st.proj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join(''), st.proj)}
             ${sel('loc', 'Storage Location', opts(locs, st.loc), st.loc)}
             ${sel('own', 'Product Owner', opts(owns, st.own), st.own)}
@@ -1848,16 +1847,16 @@
               ${[['pn', 'Part number'], ['desc', 'Description'], ['low', 'Lowest stock first']].map(([v, l]) => `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
             </select></label>
             <button type="button" class="link-btn" data-a="clear" ${nFilters() ? '' : 'hidden'}>Clear filters</button>
-          </details>
+          </div>
         </form>
         <div class="summary-row">
           <div class="summary" id="invSum"></div>
-          ${lowCount ? `<button class="filter ${st.low ? 'on' : ''}" id="lowOnly" aria-pressed="${st.low}">Low stock only (${lowCount})</button>` : ''}
+          ${lowCount ? `<button class="filter ${st.low ? 'on' : ''}" id="lowOnly" aria-pressed="${st.low}">Low (${lowCount})</button>` : ''}
           ${viewSwitchHtml()}
         </div>
         <div class="list" id="ilist"></div>`
       : `<div class="empty">${ICON.box}<b>No products yet</b>Tap <i>Add inventory</i> to add your first product. Products from every project show up here, all in one list.</div>`}
-      <button class="fab" id="newInv">${ICON.plus}Add inventory</button>
+      <button class="fab" id="newInv" aria-label="Add inventory">${ICON.plus}<span class="fab-txt">Add inventory</span></button>
     </div>`);
     frag.getElementById('newInv').onclick = () => go('#/inventory/new');
 
@@ -1883,7 +1882,7 @@
         low: (a, b) => a.qty - b.qty || natCmp(a.it.partNumber, b.it.partNumber) }[st.sort];
       shown.sort(cmp);
       const units = shown.reduce((a, s) => a + s.qty, 0);
-      sumEl.textContent = `${plural(shown.length, 'product')} · ${plural(units, 'unit')}${st.loc !== ALL || st.own !== ALL ? ' there' : ' in stock'}`;
+      sumEl.textContent = `${plural(shown.length, 'product')} · ${plural(units, 'unit')}${st.loc !== ALL || st.own !== ALL ? ' there' : ''}`;
       const view = listView();
       list.className = `list view-${view}`;
       list.replaceChildren(h(shown.length ? shown.map(({ it, rows, qty }) => {
@@ -1917,11 +1916,17 @@
     if (lo) lo.onclick = () => { st.low = !st.low; lo.classList.toggle('on', st.low); lo.setAttribute('aria-pressed', st.low); draw(); };
     const f = frag.querySelector('form.inv-filters');
     if (f) {
+      const fb = frag.getElementById('filtBtn'), badge = fb.querySelector('.badge');
       const sync = () => {
         const n = nFilters();
-        f.querySelector('summary').textContent = `Filters and sort${n ? ` (${n})` : ''}`;
+        badge.textContent = n; badge.hidden = !n;
+        fb.classList.toggle('on', !!n || !!st.filtOpen);
+        fb.setAttribute('aria-expanded', !!st.filtOpen);
+        f.hidden = !st.filtOpen;
         f.querySelector('[data-a="clear"]').hidden = !n;
       };
+      fb.onclick = () => { st.filtOpen = !st.filtOpen; sync(); };
+      f.querySelector('[data-a="done"]').onclick = () => { st.filtOpen = false; sync(); };
       f.addEventListener('change', (e) => { st[e.target.name] = e.target.value; sync(); draw(); });
       f.querySelector('[data-a="clear"]').onclick = () => {
         st.proj = st.loc = st.own = ALL;
@@ -1947,7 +1952,7 @@
     };
     const name = it.partNumber || it.description || 'Product';
     setChrome({
-      title: name, back: '#/inventory',
+      title: 'Inventory', back: '#/inventory',
       menu: () => menuSheet(name, [
         { label: 'Edit product and photos', run: () => which('Edit product and photos', it.rows, r => go(`#/i/${r.product.id}/edit`),
           it.rows.length > 1 ? [{ label: `All ${it.rows.length} projects`, run: () => go(`#/inventory/${encodeURIComponent(key)}/edit`) }] : []) },
@@ -1967,9 +1972,8 @@
     const recent = it.rows.flatMap(r => r.moves.map(m => ({ m, r })))
       .sort((a, b) => b.m.at.localeCompare(a.m.at) || b.m.createdAt.localeCompare(a.m.createdAt));
     const frag = h(`<div>
+      <div class="prod-title"><h2>${esc(it.partNumber || descs[0] || 'Untitled')}</h2>${(it.partNumber ? descs : descs.slice(1)).map(d => `<p>${esc(d)}</p>`).join('')}</div>
       ${galleryHtml(it.photos)}
-      <div class="rp-pn">${esc(it.partNumber || '—')}</div>
-      ${descs.map(d => `<p class="desc">${esc(d)}</p>`).join('')}
       <div class="card stockbox-wrap ${low ? 'is-low' : ''}">
         <div class="stockbox">
           <div><div class="lbl strong">Total in stock${low ? ' <span class="tag low">Low</span>' : ''}</div>
@@ -3339,7 +3343,7 @@
             ${projects.map(p => `<option value="${esc(p.id)}" ${p.id === st.proj ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
           </select></label>
         <div class="field"><span>Dates</span>
-          <div class="chips periods">${PERIODS.map(([k, l]) => `<button type="button" class="chip ${st.period === k ? 'on' : ''}" data-p="${k}">${l}</button>`).join('')}</div>
+          <select class="input period-sel" data-period aria-label="Dates">${PERIODS.map(([k, l]) => `<option value="${k}" ${st.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
           ${asOf ? `<div class="daterow asof">
             <span class="muted">As of</span>
             <input class="input" type="date" name="day" value="${st.to}" max="${toDateInput()}" aria-label="As of">
@@ -3419,12 +3423,12 @@
       redo();
     };
     f.elements.proj.onchange = () => { st.proj = f.elements.proj.value; st.prod = ALL; redo(); };
-    frag.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
-      st.period = b.dataset.p;
+    f.querySelector('[data-period]').onchange = (e) => {
+      st.period = e.target.value;
       if (st.period === 'asof') st.asof = '';
       else if (st.period !== 'custom') [st.from, st.to] = periodRange(st.period);
       redo();
-    });
+    };
     if (asOf) {
       f.elements.day.onchange = () => { const v = f.elements.day.value; if (!v) return; st.asof = v >= toDateInput() ? '' : v; redo(); };
       f.querySelector('[data-a=today]').onclick = () => { st.asof = ''; redo(); };
@@ -3710,7 +3714,7 @@
     setChrome({ title: 'Help', back: '#/settings/app' });
     const topics = [
       ['Getting around', 'The bar at the bottom of the screen has five tabs: <b>Projects</b> (your projects and their products), <b>Inventory</b> (every product from every project in one list), <b>Lists</b> (storage locations, product owners and team members), <b>Reports</b> and <b>Settings</b>. Tap a tab to switch, or swipe left or right on a tab\'s main screen to move to the next one. <b>Lists</b> and <b>Settings</b> have pages of their own (tap the names at the top): swiping goes through those first. Settings has <b>App</b> (What\'s New, Help, About, Share this app) and <b>Your data</b> (backup, restore, export, storage and deleting). Going back to <b>Projects</b> takes you to the project or product you had open; tap <b>Projects</b> again for the list of projects. The tabs hide while you fill in a product form.'],
-      ['Inventory (all projects)', 'The <b>Inventory</b> tab lists every product from every project, including ones with 0 in stock. Products with the same part number in different projects are shown once with the combined total. Search by part number, description or project, or tap <b>Filters and sort</b>. Tap a product to see its photos, the total in stock and <b>Where it is</b>: a card for each project with its storage locations, product owners and how many are at each. Tap <b>+ Add</b>, <b>⇄ Move</b> or <b>− Remove</b> there and pick the project first. Tap a project card to open the product in that project with its History. Tap <b>⋮</b> at the top right to edit the product and photos (one project or <b>All projects</b> at once), move stock, set the low-stock warning, correct the count or delete it from a project. To change who owns the stock, use <b>⇄ Move</b> and pick the new Product Owner. <b>Recent activity</b> shows the last 5 changes; tap <b>See all in Reports</b> for the rest.'],
+      ['Inventory (all projects)', 'The <b>Inventory</b> tab lists every product from every project, including ones with 0 in stock. Products with the same part number in different projects are shown once with the combined total. Search by part number, description or project, or tap the <b>Filters</b> button (the three lines in the search box, next to the barcode button) to pick a project, storage location or product owner, or change the order. Tap <b>Done</b> to hide them; a number on the button shows how many filters are on. Tap a product to see its photos, the total in stock and <b>Where it is</b>: a card for each project with its storage locations, product owners and how many are at each. Tap <b>+ Add</b>, <b>⇄ Move</b> or <b>− Remove</b> there and pick the project first. Tap a project card to open the product in that project with its History. Tap <b>⋮</b> at the top right to edit the product and photos (one project or <b>All projects</b> at once), move stock, set the low-stock warning, correct the count or delete it from a project. To change who owns the stock, use <b>⇄ Move</b> and pick the new Product Owner. <b>Recent activity</b> shows the last 5 changes; tap <b>See all in Reports</b> for the rest.'],
       ['Projects', 'Each project keeps its own inventory. On the <b>Projects</b> tab tap <b>New project</b>. Open a project and tap <b>⋮</b> to rename or delete it.'],
       ['Deleting inventory, projects or all data', 'To delete products but keep their project, tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Delete inventory</b>, tick the products (or <b>Select all</b> under a project) and tap <b>Delete</b>. To delete whole projects, tap <b>Delete projects</b>, tick the projects you want gone and tap <b>Delete</b>. To wipe everything, tap <b>Delete all data</b> and type <b>DELETE</b> to confirm. Both offer <b>Back up first</b>. A safety copy is kept, so if it was a mistake, tap <b>Undo</b> straight away or <b>Undo last delete</b> in Settings › <b>Your data</b>. Only the last restore or delete can be undone.'],
       ['Adding inventory', 'Tap <b>Add inventory</b> on the <b>Inventory</b> tab, or open a project and tap <b>Add inventory</b> there. From the Inventory tab, pick the <b>Project</b> first. Tap the photo box to take a picture, enter the model/part number and a description, then the quantity, team member, storage location and product owner, and tap <b>Add inventory</b>. If that part number is already in the project, the form says so: tap <b>Open it</b> and use <b>+ Add</b> there instead. If it is in another project, tap <b>Use its description and photos</b> to fill them in.'],
@@ -3723,15 +3727,15 @@
       ['Storage location photos', 'Tap <b>Lists</b> › <b>Storage Locations</b> and tap a location. Tap <b>+ Add photo</b>, take a photo or choose one from your library, then give it a name, like Door or Shelves. Add as many as you like. Tap a photo to see it full size, swipe to see the next one, pinch or double-tap to zoom, and use <b>Rename</b> or <b>Delete</b> at the bottom.'],
       ['Project product owners', 'When you create a project, tap the product owners who own the material on it (or type a new one). They show first when you add stock in that project, and if there is only one it is filled in for you. To change them, open the project and tap <b>⋮</b> › <b>Product owners for this project</b>.'],
       ['Team members', 'Add, Remove, Move and Correct stock count ask which <b>Team Member</b> is doing it. Pick a name, or choose <b>+ New team member…</b> to type one. The last name you picked is filled in next time. To rename or remove names, tap <b>Lists</b> (bottom of the screen) › <b>Team Members</b>. Renaming changes the name on every entry. Entries from before version 1.6 show Team Member as <b>Not set</b>; tap one in History and <b>Edit</b> it to fill it in.'],
-      ['Reports', 'Tap the <b>Reports</b> tab at the bottom of the screen, or open a project and tap <b>⋮</b> › <b>Reports</b>. Tap one of the big buttons: <b>Stock &amp; reorder</b> (what to reorder, how many you have, and the totals), <b>Monthly use</b> (how much of each product was used each month), <b>Project total</b> (the whole project, from its first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when). Then pick a project or All projects and the dates. Tap <b>As of a day</b> to see the stock you had at the end of one day (tap <b>Today</b> for right now); added and used need a date range, so those boxes are greyed out in that mode. To choose exactly what is in the report, tap <b>What\'s in the report</b> and tick or untick each section: Reorder list, Totals, Stock on hand (tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b> to pick its columns, <b>Closest to low first</b> to put the products nearest their warning at the top, and <b>Show storage locations</b> to see where each product is kept), Used each month, and the details: By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers your choice. Tap <b>Filters</b> to look at one storage location, product owner, team member or product. Tap <b>Preview report</b> to see it exactly as the PDF will look, then <b>Print / save PDF</b> or <b>Close</b>. Tap <b>Print / save PDF</b> to print it or save it as a PDF to email (on iPhone, tap the Share button on the print screen), or <b>Share spreadsheet</b> for a CSV file with the same sections.'],
+      ['Reports', 'Tap the <b>Reports</b> tab at the bottom of the screen, or open a project and tap <b>⋮</b> › <b>Reports</b>. Tap one of the big buttons: <b>Stock &amp; reorder</b> (what to reorder, how many you have, and the totals), <b>Monthly use</b> (how much of each product was used each month), <b>Project total</b> (the whole project, from its first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when). Then pick a project or All projects and the dates. Pick the dates from the <b>Dates</b> list. Choose <b>As of a day</b> to see the stock you had at the end of one day (tap <b>Today</b> for right now); added and used need a date range, so those boxes are greyed out in that mode. To choose exactly what is in the report, tap <b>What\'s in the report</b> and tick or untick each section: Reorder list, Totals, Stock on hand (tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b> to pick its columns, <b>Closest to low first</b> to put the products nearest their warning at the top, and <b>Show storage locations</b> to see where each product is kept), Used each month, and the details: By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers your choice. Tap <b>Filters</b> to look at one storage location, product owner, team member or product. Tap <b>Preview report</b> to see it exactly as the PDF will look, then <b>Print / save PDF</b> or <b>Close</b>. Tap <b>Print / save PDF</b> to print it or save it as a PDF to email (on iPhone, tap the Share button on the print screen), or <b>Share spreadsheet</b> for a CSV file with the same sections.'],
       ['Moving stock', 'To move stock between storage locations or product owners (for example from Bin A to the truck), open the product and tap <b>⇄ Move</b>. Pick where it comes from, where it goes, and how many. The total stays the same and History shows one "Moved" entry.'],
-      ['Low-stock warning', 'Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>). Enter a number: when the stock is at or below it, the product shows a red <b>Low</b> tag, the project shows how many products are low, and <b>Low stock only</b> lists just those. Leave it empty to turn the warning off. On the <b>Inventory</b> tab product page you can set it for each project at once. You can also set it when adding a product, when adding stock, or with <b>⋮</b> › <b>Edit product and photos</b>.'],
+      ['Low-stock warning', 'Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>). Enter a number: when the stock is at or below it, the product shows a red <b>Low</b> tag, the project shows how many products are low, and the red <b>Low</b> button above the list shows just those. Leave it empty to turn the warning off. On the <b>Inventory</b> tab product page you can set it for each project at once. You can also set it when adding a product, when adding stock, or with <b>⋮</b> › <b>Edit product and photos</b>.'],
       ['History', "Open a product to see every change, newest first: the date, whether it was added, removed or moved, the quantity, the storage location and product owner, the team member, the total before → after, and the note."],
       ['Fixing a History entry', 'Tap an entry in History to see its details. Tap <b>Edit</b> to change the date, quantity, storage location, product owner, team member or note: the stock adjusts to match, and the entry is marked <b>edited</b> with a record of what it was before. Tap <b>Delete</b> to remove the entry and put the stock back.'],
       ['Correcting a count', 'If the count on the shelf is different, open the product, tap <b>⋮</b> › <b>Correct stock count</b>, pick the storage location and product owner, and enter the real number there. The difference is saved in History as a "count" entry.'],
       ['“Not set”', 'Stock recorded before version 1.3 has no storage location or product owner, so it shows as <b>Not set</b>. To sort it out, use <b>⇄ Move</b> to move it to the right storage location and product owner, or tap an old History entry and <b>Edit</b> it.'],
-      ['Bigger photos in lists', 'Above a product list (on the <b>Inventory</b> tab or inside a project), tap the switch on the right: the first button is <b>List</b> (small photos), the middle one is <b>Big photos</b> and the last one is <b>Grid</b> (2 big photo cards per row, with the count on the photo). The app remembers your choice.'],
-      ['Searching', 'Inside a project, type in the search box to find products by part number or description.'],
+      ['Bigger photos in lists', 'Above a product list (on the <b>Inventory</b> tab or inside a project), tap the switch on the right, next to the product count: the first button is <b>List</b> (small photos), the middle one is <b>Big photos</b> and the last one is <b>Grid</b> (2 big photo cards per row, with the count on the photo). The app remembers your choice.'],
+      ['Searching', 'Inside a project, type in the search box to find products by part number or description. The <b>Add inventory</b> button shrinks to a round <b>+</b> while you scroll down a list so it doesn\'t cover the products, and comes back when you scroll up.'],
       ['Sharing the app with someone', 'Tap <b>Settings</b> (bottom of the screen) › <b>App</b> and scroll down to <b>Share this app</b>. Tap <b>Copy</b> to copy the link and paste it anywhere, or tap <b>Share…</b> to send it by text, email or another app. If the person is next to you, tap <b>Show QR code</b> and have them point their phone\'s camera at it. They open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app. Each person gets their own separate copy: nothing you add shows up on their phone, and nothing is synced.'],
       ['Updates', "The app checks for updates whenever you open it. When one arrives, it refreshes once by itself and shows <b>What's New</b>. Your data is not affected. You can see the version and build in Settings › <b>App</b>, under <b>About</b>."],
       ['Backing up', 'Your inventory is stored only on this phone, so make a backup now and then. Tap <b>Settings</b> (bottom of the screen) › <b>Your data</b> › <b>Back up now</b>. When the backup is ready, tap <b>Share or save…</b> and pick where it goes, for example Google Drive, Files, or an email to yourself. Or tap <b>Save to phone</b> to put it in Downloads. The file holds every project, product, photo, storage location, product owner, team member and History entry. Settings shows when you last backed up (in red at the top of the <b>App</b> page when one is overdue), and the Projects screen reminds you after 7 days (turn this off with <b>Backup reminder</b>).'],
@@ -3782,6 +3786,16 @@
     ss.set('nav', '1');
     if (replace) { history.replaceState(null, '', hash); render(); } else location.hash = hash;
   }
+
+  // 1.25: the floating Add inventory / New project button shrinks to a round + while
+  // scrolling down a list, so it doesn't sit over the products, and comes back
+  // at the top or when scrolling up.
+  let fabY = 0;
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY, fab = document.querySelector('.fab');
+    if (fab) fab.classList.toggle('mini', y > 80 && y > fabY);
+    fabY = y;
+  }, { passive: true });
 
   // ---------- tabs (1.8) ----------
   // Five top-level tabs (1.10 build 12: Projects, Inventory, Lists, Reports, Settings). 'inv' is the
