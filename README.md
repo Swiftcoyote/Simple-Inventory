@@ -6,6 +6,9 @@ A phone-first inventory tracker that works offline and installs to your home scr
 (on your phone, use the browser's *Add to Home Screen* to install it).
 
 - **Tabs** (1.9): a bottom tab bar switches between Projects, Inventory, Lists (1.10), Reports and Settings.
+- **Layout** (1.25): product pages lead with the part number as a big heading above the photos;
+  product lists keep the count, Low and the view switch on one row; the floating button
+  shrinks to a round + while scrolling down; Reports picks dates from one Dates dropdown.
 - **Settings pages** (1.24): Settings has two swipeable pages like Lists: *App* (What's New, Help,
   About, Share this app, plus a red Last backup line when a backup is overdue) and *Your data*
   (Backup and export, Storage on this phone, Delete data). It opens on the page used last.
@@ -14,7 +17,7 @@ A phone-first inventory tracker that works offline and installs to your home scr
   project/product.
 - **Inventory tab** (1.9, `#/inventory`): every product from every project in one list. Products
   that share a part number (case-insensitive) are one item with a combined total. Search, filter
-  by project / storage location / product owner, sort, Low stock only. `#/inventory/<key>` (1.11)
+  by project / storage location / product owner, sort (behind the Filters button in the search box since 1.25), Low. `#/inventory/<key>` (1.11)
   shows the photos, the total, Remove · Move · Add (the form starts with a Project dropdown; adding to a
   project without the product creates it there, Undo removes it again), **Where it is** (a card per
   project with a Storage Location / Product Owner / Qty table; tap through to the project's product
@@ -60,7 +63,7 @@ A phone-first inventory tracker that works offline and installs to your home scr
   and History). Locations have any number of named photos (`meta` 'locPhotos', in backups).
   New project can pick its product owners; a project with one owner preselects it on new stock.
 - **Low-stock warning**: optional number per product; at or below it the product is flagged
-  "Low", the project shows a low count, and "Low stock only" filters the list.
+  "Low", the project shows a low count, and the "Low (n)" button filters the list.
 
 - **Share this app** (Settings › App, 1.22): the live link with *Copy*, *Share…* (phone share menu)
   and *Show QR code* (made on the phone by the bundled ZXing, works offline). Notes that each
@@ -99,7 +102,7 @@ Releases are numbered **Version X.Y · Build N**. The version goes up for new fe
 (1.0, 1.1, ...); the build counts up from 1 with every upload and never resets. No git tags.
 
 **`changelog.js` is the single source of the version.** Its first entry is what the app
-shows on the home screen, in Settings, and in the What's New popup.
+shows in Settings › App and in the What's New popup.
 
 When releasing:
 1. Add a new entry at the **top** of `changelog.js` (version, build, date, title, list of changes in plain words).
