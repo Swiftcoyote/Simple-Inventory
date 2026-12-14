@@ -65,6 +65,12 @@ A phone-first inventory tracker that works offline and installs to your home scr
   Add asks for both, Remove asks where from, **Move** shifts stock between them. Since 1.10 there is
   one app-wide list of each (Lists tab, `meta` 'locations' / 'owners'); each project keeps the names it
   uses (`project.locations` / `owners`), shown first under "This project". Pre-1.3 stock shows as "Not set".
+- **Move to another project** (1.30): Move's "Move to" box has a Project dropdown. Picking another project
+  saves two linked entries in one transaction, `xout` (delta −qty) in this project's product and `xin`
+  (delta +qty) in the same part number's product in the other project (created there if missing, low-stock
+  warning off). Each half has `peerId`, `peerProductId`, `peerProjectId`, `peerLocation`, `peerOwner`.
+  Edit, Delete and Undo change both halves; the back-date check runs on both products. Reports count them
+  as moved out / moved in, not added or used.
 - **Lists tab** (1.10): swipeable Storage Locations / Product Owners / Team Members. A location or owner
   opens a page with what's stored/owned there in every project, ⋮ Rename/Remove (renames every project
   and History). Locations have any number of named photos (`meta` 'locPhotos', in backups).

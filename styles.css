@@ -189,6 +189,8 @@ h2.section { font-size: 15px; text-transform: uppercase; letter-spacing: .04em; 
 .preview { margin: -4px 2px 14px; color: var(--muted); font-size: 15px; }
 .preview b { color: var(--text); font-variant-numeric: tabular-nums; }
 .preview.bad, .preview b.bad { color: var(--out); }
+.preview .pv-sub { display: inline-block; padding-left: 14px; font-size: 14px; }   /* 1.30: a place under a project's total */
+.to-group .xnote { margin: 0 0 12px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 14px; align-items: center; }
 .chips-lbl { width: 100%; font-size: 13px; color: var(--muted); }
 .chip { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 16px; padding: 7px 12px; font-size: 14px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -4,6 +4,18 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.30', build: 33, date: '2026-12-14',
+    title: 'Move stock to another project',
+    changes: [
+      'Move can now send stock to another project, so leftover stock can go to the next job without a Remove and an Add. In Move, under Move to, pick the Project, then the storage location and product owner there.',
+      'If the product isn\'t in that project yet, it\'s added there with the same part number, description, photos and barcode. Its low-stock warning starts off.',
+      'Before you save, the form shows both projects\' totals, like Westgate Office 12 → 2 and Eastside Warehouse 0 → 10.',
+      'History shows the move in both projects: Moved 10 to Eastside Warehouse in one, Moved 10 from Westgate Office in the other. Tap either one to see both ends. Edit, Delete and Undo change both projects together.',
+      'A back-dated move is checked in both projects, so neither can go below 0.',
+      'Reports and Find activity count it as moved out of one project and moved in to the other, not as added or used.',
+    ],
+  },
+  {
     version: '1.29', build: 32, date: '2026-12-14',
     title: 'Date and note on Add inventory',
     changes: [
