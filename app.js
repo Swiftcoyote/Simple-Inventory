@@ -555,7 +555,7 @@
             if (other()) {
               const srcTot = product.stock - (entry ? entry.delta : 0), tTot = (t.product?.stock || 0) - (peer ? peer.delta : 0);
               lines.push(`<b>${esc(project?.name || '')}</b>: <b>${N(srcTot)}</b> → <b class="${fr && fr.qty - n < 0 ? 'bad' : ''}">${N(srcTot - n)}</b>`);
-              if (fr) lines.push(`<span class="pv-sub">${esc(placeLabel(fr.location, fr.owner))}: ${N(fr.qty)} → ${N(fr.qty - n)}</span>`);
+              if (fr) lines.push(`<span class="pv-sub">${esc(placeLabel(fr.location, fr.owner))}: ${N(fr.qty)} → ${N(fr.qty - n)}${fr.qty > 0 && fr.qty === n ? ' (empty)' : ''}</span>`);
               lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(tTot + n)}</b>`);
               if (l != null && o != null) { const q = qtyAt(t.base, l, o); lines.push(`<span class="pv-sub">${esc(placeLabel(l, o))}: ${N(q)} → ${N(q + n)}</span>`); }
             } else {
@@ -4433,6 +4433,7 @@
         `Pick the date (today is filled in) and the quantity. Add a note if you like, such as "10 for sections 15A". Tap a recent note under the box to reuse it.`,
         `<b>Add</b> asks for the storage location and product owner. Choose <b>+ New storage location…</b> or <b>+ New product owner…</b> to type a new one. Names the project uses show first, under <b>This project</b>.`,
         `<b>Remove</b> asks where the stock comes from, and won't take more than that spot holds.`,
+        `<b>All</b> (next to − and + on Remove and Move): after you pick where it comes from, tap <b>All</b> to take everything at that spot. It shows how many are there, like <b>All 24</b>.`,
         `A past date can't take stock from a spot before it got there. If you see that message, pick a later date, or change the date the stock was added (tap that entry in History, then <b>Edit</b>).`,
         `<b>Move</b> takes stock from one storage location or product owner to another (for example Bin A to the truck, or to a new owner). The total stays the same; History shows one "Moved" entry.`,
         `<b>Move to another project</b> (leftover stock going to a new job): in <b>Move</b>, under <b>Move to</b>, pick the <b>Project</b>, then the storage location and product owner there. If the product isn't in that project yet, it's added there with the same description, photos and barcode (the low-stock warning starts off).`,

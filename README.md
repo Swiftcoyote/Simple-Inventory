@@ -77,6 +77,9 @@ A phone-first inventory tracker that works offline and installs to your home scr
   counts and Lists stock; "Archived projects" (`#/archived`) lists them. Their pages are look-only with an
   Unarchive banner. Reports, Find activity and Export put them under an "Archived" group; Reports' and Find
   activity's "All projects" leave them out. Backup/restore keep the field.
+- **All button** (1.32): `qtyHtml(..., withAll)` + `wireAll()` add an All button to the Remove and Move
+  quantity stepper. It fills in the qty at the Take from place, follows a new place while on, and turns off
+  when the qty is typed or stepped. Not on Add or Correct count.
 - **Lists tab** (1.10): swipeable Storage Locations / Product Owners / Team Members. A location or owner
   opens a page with what's stored/owned there in every project, ⋮ Rename/Remove (renames every project
   and History). Locations have any number of named photos (`meta` 'locPhotos', in backups).
