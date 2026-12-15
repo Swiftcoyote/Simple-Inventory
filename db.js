@@ -12,7 +12,11 @@
  *               in lists; missing = none),
  *               lowStockAt (number|null: flag when stock <= this), barcode (1.16: the
  *               scanned UPC/EAN linked to this product, or null), location (unused, kept
- *               null), createdAt, updatedAt }
+ *               null), createdAt, updatedAt,
+ *               unit (1.33: 'each' | 'ft' | 'm' | 'box' | 'bag' | 'spool', or a unit name
+ *               the person added; missing = 'each'), perUnit (1.33: how many in one box, a
+ *               reminder only, or null). Feet, meters and added units can hold decimals
+ *               (2 places); every quantity and sum is rounded with q2(). }
  *   movements { id, productId, projectId, delta (+in / -out), kind ('in'|'out'|'count'|'move'),
  *               location, owner (names; '' or missing = "Not set", e.g. entries before 1.3),
  *               note, at (ISO time of the event), dateOnly (true when the user picked a
@@ -35,6 +39,7 @@
  *               Product Owner lists (Lists tab), shared by every project.
  *               'locPhotos' (1.10) = { [location name]: [{ id, label, photo (Blob), at }] }:
  *               any number of named photos per storage location.
+ *               'units' (1.33) = [names]: units the person added to the Unit dropdown.
  *
  * Stock is counted per place (location + owner): the sum of entries at that place.
  * Invariants: product.stock === sum(movement.delta) for that product, and no place
@@ -42,6 +47,9 @@
  */
 const DB = (() => {
   const NAME = 'simple-inventory';
+  /** 1.33: quantities can have decimals (feet, meters), so every sum is rounded to 2 places
+   *  to keep 0.1 + 0.2 from turning into 0.30000000000000004. */
+  const q2 = (v) => { const n = Math.round((+v || 0) * 100) / 100; return n === 0 ? 0 : n; };
   const VERSION = 4;
   let dbp;
 
@@ -83,7 +91,7 @@ const DB = (() => {
     const sums = {};
     tx.objectStore('movements').openCursor().onsuccess = (ev) => {
       const c = ev.target.result;
-      if (c) { sums[c.value.productId] = (sums[c.value.productId] || 0) + c.value.delta; c.continue(); return; }
+      if (c) { sums[c.value.productId] = q2((sums[c.value.productId] || 0) + c.value.delta); c.continue(); return; }
       tx.objectStore('products').openCursor().onsuccess = (ev2) => {
         const c2 = ev2.target.result;
         if (!c2) return;
@@ -147,7 +155,7 @@ const DB = (() => {
     const stats = {};
     for (const p of products) {
       const s = stats[p.projectId] || (stats[p.projectId] = { items: 0, units: 0, low: 0 });
-      s.items++; s.units += p.stock;
+      s.items++; s.units = q2(s.units + p.stock);
       if (isLow(p)) s.low++;
     }
     return projects
@@ -233,8 +241,8 @@ const DB = (() => {
   }
   /** The app-wide lists kept in 'meta', for backups and safety copies. */
   async function metaLists(meta) {
-    const [people, locations, owners, locPhotos] = await Promise.all(['people', 'locations', 'owners', 'locPhotos'].map(k => reqP(meta.get(k))));
-    return { people: people || [], locations: locations || [], owners: owners || [], locPhotos: locPhotos || {} };
+    const [people, locations, owners, locPhotos, units] = await Promise.all(['people', 'locations', 'owners', 'locPhotos', 'units'].map(k => reqP(meta.get(k))));
+    return { people: people || [], locations: locations || [], owners: owners || [], locPhotos: locPhotos || {}, units: units || [] };
   }
   async function listNames() {
     const db = await open();
@@ -252,7 +260,7 @@ const DB = (() => {
       l = l || ''; o = o || '';
       const k = `${l}\u0001${o}`;
       const b = map.get(k) || { location: l, owner: o, qty: 0 };
-      b.qty += n; map.set(k, b);
+      b.qty = q2(b.qty + n); map.set(k, b);
     };
     for (const m of moves) {
       if (m.kind === 'move') { add(m.location, m.owner, -m.qty); add(m.toLocation, m.toOwner, m.qty); }
@@ -291,7 +299,7 @@ const DB = (() => {
       const run = new Map();
       const add = (l, o, n, m) => {
         const k = `${l || ''}\u0001${o || ''}`;
-        const q = (run.get(k) || 0) + n; run.set(k, q);
+        const q = q2((run.get(k) || 0) + n); run.set(k, q);
         if (n < 0) return onStep(k, q, l || '', o || '', m);
       };
       for (const m of moves.slice().sort(order)) {
@@ -355,7 +363,7 @@ const DB = (() => {
       if (neg) { const e = await inProject(negativeError(neg), x.p.projectId); tx.abort(); throw e; }
       const dip = firstNewDip(x.moves, next);
       if (dip) { const e = await inProject(dipError(dip), x.p.projectId); tx.abort(); throw e; }
-      x.p.stock = next.reduce((a, m) => a + m.delta, 0);
+      x.p.stock = q2(next.reduce((a, m) => a + m.delta, 0));
       x.p.updatedAt = now();
       ps.put(x.p);
     }
@@ -530,6 +538,19 @@ const DB = (() => {
     }
     await done(tx);
   }
+  // ---------- units (1.33) ----------
+  // The Unit dropdown offers the built-in units plus any the person added (meta 'units').
+  const BUILT_IN_UNITS = ['each', 'ft', 'm', 'box', 'bag', 'spool'];
+  async function listUnits() { return ((await get('meta', 'units')) || []).slice(); }
+  async function addUnit(name) {
+    name = tidy(name);
+    if (!name || BUILT_IN_UNITS.includes(name)) return;
+    const db = await open();
+    const tx = db.transaction('meta', 'readwrite');
+    await pushShared(tx.objectStore('meta'), 'units', [name]);
+    await done(tx);
+  }
+
   /** Takes a name off the list. Entries that use it keep it. */
   async function removePerson(name) {
     const db = await open();
@@ -547,7 +568,9 @@ const DB = (() => {
   }
   const getProduct = (id) => get('products', id);
   const isLow = (p) => p.lowStockAt != null && p.stock <= p.lowStockAt;
-  const cleanLow = (v) => (v === '' || v == null || isNaN(v)) ? null : Math.max(0, Math.floor(v));
+  const cleanLow = (v) => (v === '' || v == null || isNaN(v)) ? null : Math.max(0, q2(v));
+  const cleanUnit = (v) => tidy(v) || 'each';
+  const cleanPer = (v) => (v === '' || v == null || isNaN(v) || +v <= 0) ? null : q2(v);
 
   async function saveProduct(data) {
     const db = await open();
@@ -562,16 +585,19 @@ const DB = (() => {
       if (data.morePhotos !== undefined) rec.morePhotos = data.morePhotos || [];
       if (data.lowStockAt !== undefined) rec.lowStockAt = cleanLow(data.lowStockAt);
       if (data.barcode !== undefined) rec.barcode = tidy(data.barcode) || null;
+      if (data.unit !== undefined) rec.unit = cleanUnit(data.unit);
+      if (data.perUnit !== undefined) rec.perUnit = cleanPer(data.perUnit);
       rec.updatedAt = now();
       s.put(rec);
     } else {
       const t = now();
-      const initial = Math.max(0, Math.floor(data.initialStock || 0));
+      const initial = Math.max(0, q2(data.initialStock || 0));
       rec = {
         id: uid(), projectId: data.projectId,
         partNumber: data.partNumber, description: data.description,
         photo: data.photo || null, morePhotos: data.morePhotos || [], stock: initial,
         barcode: tidy(data.barcode) || null, location: null, lowStockAt: cleanLow(data.lowStockAt),
+        unit: cleanUnit(data.unit), perUnit: cleanPer(data.perUnit),
         createdAt: t, updatedAt: t,
       };
       s.put(rec);
@@ -634,9 +660,9 @@ const DB = (() => {
   function entryFields({ kind, delta, qty, note, at, dateOnly, location, owner, toLocation, toOwner, person }) {
     const f = { note: tidy(note), at: at || now(), location: tidy(location), owner: tidy(owner), person: tidy(person) };
     if (kind === 'move') {
-      Object.assign(f, { kind: 'move', delta: 0, qty: Math.trunc(qty), toLocation: tidy(toLocation), toOwner: tidy(toOwner) });
+      Object.assign(f, { kind: 'move', delta: 0, qty: q2(qty), toLocation: tidy(toLocation), toOwner: tidy(toOwner) });
     } else {
-      f.delta = Math.trunc(delta);
+      f.delta = q2(delta);
       f.kind = kind === 'count' ? 'count' : f.delta > 0 ? 'in' : 'out';
     }
     if (dateOnly) f.dateOnly = true;
@@ -672,7 +698,7 @@ const DB = (() => {
    *  with the same part number, description, photos and barcode, and no low-stock warning.
    *  Returns { product, movement (the 'xout' half), peer, created (new product or null) }. */
   async function addTransfer(d) {
-    const n = Math.trunc(d.qty);
+    const n = q2(d.qty);
     if (!(n > 0)) return { product: await getProduct(d.productId), movement: null };
     let out, inn, created = null;
     const product = await change({ productId: d.productId, also: d.toProductId ? [d.toProductId] : [] }, ({ p, prods, newProduct }) => {
@@ -683,6 +709,7 @@ const DB = (() => {
         tp = created = newProduct({
           id: uid(), projectId: d.toProjectId, partNumber: p.partNumber, description: p.description,
           photo: p.photo || null, morePhotos: p.morePhotos || [], stock: 0, barcode: p.barcode || null,
+          unit: p.unit || 'each', perUnit: p.perUnit ?? null,
           location: null, lowStockAt: null, createdAt: t, updatedAt: t,
         });
       }
@@ -704,7 +731,7 @@ const DB = (() => {
     let changed = false, movement;
     const product = await change({ movementId: id }, ({ p, m0, m1 }) => {
       const out = m0.kind === 'xout' ? m0 : m1, inn = m0.kind === 'xin' ? m0 : m1;
-      const n = Math.trunc(data.qty);
+      const n = q2(data.qty);
       const shared = { note: tidy(data.note), at: data.at || m0.at, person: tidy(data.person) };
       const want = {
         out: { ...shared, delta: -n, location: tidy(data.location), owner: tidy(data.owner) },
@@ -739,7 +766,7 @@ const DB = (() => {
     let movement = null;
     const product = await change({ productId }, ({ p, moves }) => {
       const b = bucketsOf(moves).find(x => x.location === location && x.owner === owner);
-      const delta = Math.trunc(count) - (b ? b.qty : 0);
+      const delta = q2(q2(count) - (b ? b.qty : 0));
       if (!delta) return { abort: true, value: p };
       movement = { id: uid(), productId: p.id, projectId: p.projectId, delta, kind: 'count', note, at: now(), createdAt: now(), location, owner, person };
       return { put: [movement], value: (p2) => p2 };
@@ -824,7 +851,7 @@ const DB = (() => {
    *  the location photos; older backups have none, so the photos on the phone are kept. */
   async function replaceAll(data, { undo = false, reason = 'restore' } = {}) {
     const sums = {};
-    for (const m of data.movements) sums[m.productId] = (sums[m.productId] || 0) + (m.delta || 0);
+    for (const m of data.movements) sums[m.productId] = q2((sums[m.productId] || 0) + (m.delta || 0));
     const db = await open();
     const tx = db.transaction([...DATA_STORES, 'meta'], 'readwrite');
     const [projects, products, movements] = await Promise.all(DATA_STORES.map(n => reqP(tx.objectStore(n).getAll())));
@@ -843,6 +870,9 @@ const DB = (() => {
       meta.put(uniq(list).sort(nameSort), k);
     }
     meta.put(data.locPhotos && typeof data.locPhotos === 'object' ? data.locPhotos : cur.locPhotos, 'locPhotos');
+    // 1.33: added units. Older backups have none, so the units on the phone are kept.
+    meta.put(uniq([...(Array.isArray(data.units) ? data.units : cur.units), ...data.products.map(p => p.unit)].filter(u => typeof u === 'string').map(tidy)
+      .filter(u => u && !BUILT_IN_UNITS.includes(u))).sort(nameSort), 'units');
     meta.delete('formDraft');   // build 16: an unsaved form belongs to the data being replaced
     for (const n of DATA_STORES) tx.objectStore(n).clear();
     for (const p of data.projects) tx.objectStore('projects').put(p);
@@ -895,7 +925,7 @@ const DB = (() => {
     listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
     bucketsOf, firstNewDip, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
-    listPeople, addPerson, renamePerson, removePerson,
+    listPeople, addPerson, renamePerson, removePerson, listUnits, addUnit, q2,
     exportAll, replaceAll, beforeRestore,
   };
 })();

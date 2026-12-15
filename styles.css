@@ -893,3 +893,13 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .stepper .qbtn.all.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .stepper .qbtn.all:disabled { opacity: .45; }
 .stepper .input { min-width: 0; }
+
+/* 1.33: units */
+.stockbox .big { text-align: right; }
+.stockbox .big .big-u { display: block; font-size: 15px; font-weight: 650; color: var(--muted); margin-top: 4px; letter-spacing: 0; }
+.stockbox .big.zero .big-u, .stockbox .big.low .big-u { color: inherit; }
+.pack-tag { margin: 6px 0 0; }
+.pack-tag span { display: inline-block; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 650; font-size: 14px; padding: 3px 10px; border-radius: 12px; }
+.unit-row { display: flex; gap: 8px; align-items: center; }
+.unit-row select { flex: 1; }
+.qty-u { font-size: 14px; color: var(--muted); font-weight: 600; white-space: nowrap; }

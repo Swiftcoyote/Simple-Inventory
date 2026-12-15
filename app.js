@@ -68,7 +68,9 @@
   const moveLabel = (m) => m.kind === 'count' ? 'Count correction' : m.kind === 'move' ? 'Moved'
     : m.kind === 'xout' ? `Moved to ${otherProj(m)}` : m.kind === 'xin' ? `Moved from ${otherProj(m)}` : m.delta > 0 ? 'Added' : 'Removed';
   /** "Added 5", "Moved 10 to Eastside" (HTML). */
-  const entryWhat = (m) => isXfer(m) ? `Moved ${N(mvQty(m))} ${m.kind === 'xout' ? 'to' : 'from'} ${esc(otherProj(m))}` : `${moveLabel(m)} ${N(mvQty(m))}`;
+  // 1.33: p (the product) adds its unit: "Added 4 boxes".
+  const qWords = (n, p) => p ? `${N(n)} ${uWord(p, n)}` : N(n);
+  const entryWhat = (m, p) => isXfer(m) ? `Moved ${qWords(mvQty(m), p)} ${m.kind === 'xout' ? 'to' : 'from'} ${esc(otherProj(m))}` : `${moveLabel(m)} ${qWords(mvQty(m), p)}`;
   const badgeHtml = (m) => `<div class="d ${isMv(m) ? 'mv' : m.delta > 0 ? 'in' : 'out'}">${isMv(m) ? `⇄${N(mvQty(m))}` : signed(m.delta)}</div>`;
   /** For CSV: [quantity, from location, from owner, to location, to owner] of an entry. */
   const csvMove = (m) => m.kind === 'move' ? [m.qty, orName(m.location), orName(m.owner), orName(m.toLocation), orName(m.toOwner)]
@@ -77,6 +79,48 @@
     : [m.delta, orName(m.location), orName(m.owner), '', ''];
   const productName = (p) => p.partNumber || p.description || 'Untitled';
   const plural = (n, w) => `${N(n)} ${w}${n === 1 ? '' : 's'}`;
+
+  // ---------- units (1.33) ----------
+  // Each product has one unit, the same in every project. Feet, meters and units the person
+  // adds can hold decimals; Each, Box, Bag and Spool are whole numbers. A box can also say how
+  // many are in one ("Box of 100"), only as a reminder: counts stay in boxes.
+  const UNITS = [
+    { key: 'each', name: 'Each', one: 'each', many: 'each' },
+    { key: 'ft', name: 'Feet', one: 'ft', many: 'ft', dec: true },
+    { key: 'm', name: 'Meters', one: 'm', many: 'm', dec: true },
+    { key: 'box', name: 'Box', one: 'box', many: 'boxes', pack: true },
+    { key: 'bag', name: 'Bag', one: 'bag', many: 'bags' },
+    { key: 'spool', name: 'Spool', one: 'spool', many: 'spools' },
+  ];
+  /** "Roll" → "rolls", "Case" → "cases", "Battery" → "batteries"; "pcs" stays. */
+  const pluralWord = (w) => /s$/i.test(w) ? w : /(x|z|ch|sh)$/i.test(w) ? `${w}es` : /[^aeiou]y$/i.test(w) ? `${w.slice(0, -1)}ies` : `${w}s`;
+  /** The unit of a product (or a unit key / added unit name). */
+  const unitOf = (x) => {
+    const k = String((typeof x === 'string' ? x : x?.unit) || 'each');
+    const u = UNITS.find(v => v.key === k);
+    if (u) return u;
+    const w = k.toLowerCase();
+    return { key: k, name: k, one: w, many: pluralWord(w), dec: true, custom: true };
+  };
+  const uWord = (p, n) => n === 1 ? unitOf(p).one : unitOf(p).many;
+  /** "14 boxes", "630 ft", "24 each". */
+  const NU = (n, p) => `${N(n)} ${uWord(p, n)}`;
+  /** Title-case word for labels: "Boxes removed", "Feet added". */
+  const uCap = (p) => { const u = unitOf(p); const w = u.key === 'ft' ? 'Feet' : u.key === 'm' ? 'Meters' : u.key === 'each' ? 'Quantity' : u.many; return w[0].toUpperCase() + w.slice(1); };
+  /** "Box of 100", or '' (the reminder only shows on boxes). */
+  const packText = (p) => unitOf(p).pack && p?.perUnit ? `Box of ${N(p.perUnit)}` : '';
+  /** The Unit dropdown: built-in units, then the ones the person added, then "Add a new unit…". */
+  const unitOptionsHtml = (cur, added) => {
+    const extra = [...new Set([...added, ...(UNITS.some(u => u.key === cur) ? [] : [cur])])].filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    return [...UNITS.map(u => [u.key, u.name]), ...extra.map(k => [k, k])]
+      .map(([k, n]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')
+      + '<option value="__new">+ Add a new unit…</option>';
+  };
+  /** Reads a quantity box: decimals (2 places) for units that allow them, else whole numbers. */
+  const readQty = (v, p) => { const n = unitOf(p).dec ? DB.q2(parseFloat(v)) : parseInt(v, 10); return isNaN(n) ? 0 : n; };
+  /** step / min / inputmode for a quantity box. */
+  const qtyAttrs = (p, min = 1) => unitOf(p).dec ? `inputmode="decimal" step="any" min="${min ? '0.01' : '0'}"` : `inputmode="numeric" step="1" min="${min}"`;
 
   const ICON = {
     plus: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
@@ -240,10 +284,11 @@
   const dateHtml = (v, today) => `<label class="field"><span>Date</span>
     <input class="input" name="date" type="date" value="${v}" max="${today}" required></label>`;
   // 1.32: withAll adds an "All" button that fills in everything at the "Take from" place.
-  const qtyHtml = (label, v, min = 1, withAll = false) => `<label class="field"><span>${label}</span>
+  // 1.33: p (the product) sets the unit: the label names it and feet/meters take decimals.
+  const qtyHtml = (label, v, min = 1, withAll = false, p = null) => `<label class="field"><span>${label}</span>
     <div class="stepper">
       <button type="button" class="qbtn minus" data-s="-1" aria-label="One less">−</button>
-      <input class="input" name="qty" type="number" inputmode="numeric" min="${min}" step="1" value="${v}" required>
+      <input class="input" name="qty" type="number" ${qtyAttrs(p, min)} value="${v}" required>
       <button type="button" class="qbtn plus" data-s="1" aria-label="One more">+</button>
       ${withAll ? `<button type="button" class="qbtn all" data-a="all" disabled aria-label="All of it"><span>All</span><small>–</small></button>` : ''}
     </div></label>`;
@@ -259,7 +304,7 @@
       const a = avail();
       b.disabled = !(a > 0);
       b.querySelector('small').textContent = a > 0 ? N(a) : '–';
-      const on = a > 0 && parseInt(q.value, 10) === a;
+      const on = a > 0 && parseFloat(q.value) === a;
       b.classList.toggle('on', on);
       return a;
     };
@@ -290,12 +335,16 @@
     return (next) => { notes = next || []; drawChips(); };
   }
   /** Recent-note chips, the quantity stepper and the date rules shared by every stock form. */
-  function wireCommon(el, f, notes, onQty, min = 1) {
+  function wireCommon(el, f, notes, onQty, min = 1, p = null) {
     const q = f.elements.qty;
     wireNoteChips(el, f.elements.note, notes);
-    const qty = () => { const n = parseInt(q.value, 10); return isNaN(n) ? 0 : n; };
+    const qty = () => readQty(q.value, p);
     q.oninput = onQty;
-    el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { q.value = Math.max(min, qty() + (+b.dataset.s)); onQty(); });
+    // − stops at 1 (0 for a count); a decimal like 0.5 ft stays as it is rather than jumping up
+    el.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+      const n = qty(), next = DB.q2(n + (+b.dataset.s));
+      q.value = next >= min ? next : Math.min(n, Math.max(min, next)) || min; onQty();
+    });
     return qty;
   }
   /** { at, dateOnly } from the date box, or null (with a toast) if it's not valid. */
@@ -320,7 +369,7 @@
   // choices = [{ product, project }]; for Add, a project that doesn't have the product yet
   // has a stub product (no id) that is created when the stock is saved.
   const projChoiceHtml = (choices, product, label = 'Project') => !choices ? '' : `<label class="field"><span>${label}</span>
-    <select class="input" name="proj">${choices.map((c, i) => `<option value="${i}" ${c.product === product ? 'selected' : ''}>${esc(c.project.name)} ${c.product.id ? `(${N(c.product.stock)} in stock)` : '(new in this project)'}</option>`).join('')}</select></label>`;
+    <select class="input" name="proj">${choices.map((c, i) => `<option value="${i}" ${c.product === product ? 'selected' : ''}>${esc(c.project.name)} ${c.product.id ? `(${esc(NU(c.product.stock, c.product))} in stock)` : '(new in this project)'}</option>`).join('')}</select></label>`;
   /** What the person already filled in, so switching project keeps it. */
   const formVals = (f) => Object.fromEntries(['date', 'who', 'whoNew', 'qty', 'note', 'lowStockAt'].filter(k => f.elements[k]).map(k => [k, f.elements[k].value]));
   function applyVals(f, v) {
@@ -380,11 +429,11 @@
           ${personHtml(people, entry)}
           ${isOut ? fromHtml(sources, startFrom)
             : locPick(project, startLoc) + ownPick(project, startOwner)}
-          ${qtyHtml(`Quantity ${isOut ? 'removed' : 'added'}`, startQty, 1, isOut && !isCount)}
+          ${qtyHtml(`${uCap(product)} ${isOut ? 'removed' : 'added'}`, startQty, 1, isOut && !isCount, product)}
           <div class="preview" aria-live="polite"></div>
           ${noteHtml(entry?.note, isOut ? 'e.g. 10 for sections 15A' : 'e.g. delivery from supplier, PO 5521')}
           ${entry || isOut ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
-            <input class="input" name="lowStockAt" type="number" inputmode="numeric" min="0" step="1" value="${product.lowStockAt ?? ''}" placeholder="Off">
+            <input class="input" name="lowStockAt" type="number" ${qtyAttrs(product, 0)} value="${product.lowStockAt ?? ''}" placeholder="Off">
             <small class="hint low-hint"></small>
           </label>`}
           <div class="actions">
@@ -402,26 +451,26 @@
           };
           const draw = () => {
             const n = qty(), pl = place();
-            const totalAfter = baseTotal + (isOut ? -n : n);
+            const totalAfter = DB.q2(baseTotal + (isOut ? -n : n));
             let html = '';
             if (pl && pl.location != null && pl.owner != null) {
               const here = qtyAt(base, pl.location, pl.owner);
-              const hereAfter = here + (isOut ? -n : n);
+              const hereAfter = DB.q2(here + (isOut ? -n : n));
               html += `${esc(placeLabel(pl.location, pl.owner))}: <b>${N(here)}</b> → <b class="${hereAfter < 0 ? 'bad' : ''}">${N(hereAfter)}</b>${isOut && here > 0 && hereAfter === 0 ? ' <span class="muted">(empty)</span>' : ''}<br>`;
             }
-            html += `Total ${entry ? 'now' : 'in stock'} <b>${N(product.stock)}</b> → <b class="${totalAfter < 0 ? 'bad' : ''}">${N(totalAfter)}</b> after`;
+            html += `Total ${entry ? 'now' : 'in stock'} <b>${N(product.stock)}</b> → <b class="${totalAfter < 0 ? 'bad' : ''}">${N(totalAfter)}</b> ${esc(uWord(product, totalAfter))} after`;
             preview.innerHTML = html;
             const lowEl = f.elements.lowStockAt, hint = el.querySelector('.low-hint');
             if (lowEl && hint) {
-              const lv = lowEl.value.trim() === '' ? null : parseInt(lowEl.value, 10);
+              const lv = lowEl.value.trim() === '' ? null : readQty(lowEl.value, product);
               const on = lv != null && !isNaN(lv) && totalAfter <= lv;
               hint.textContent = lv == null || isNaN(lv) ? 'Warn when the total is at or below this number. Leave empty for no warning.'
-                : on ? `The total after (${totalAfter}) is at or below ${lv}, so this product will show Low.` : `Warns when the total is ${lv} or less.`;
+                : on ? `The total after (${N(totalAfter)}) is at or below ${N(lv)}, so this product will show Low.` : `Warns when the total is ${NU(lv, product)} or less.`;
               hint.classList.toggle('low-txt', on);
             }
           };
           applyVals(f, keep);
-          const qty = wireCommon(el, f, notes, draw);
+          const qty = wireCommon(el, f, notes, draw, 1, product);
           wirePicks(el, draw);
           const allRefresh = wireAll(el, f, () => { const pl = isOut ? place() : null; return pl ? qtyAt(base, pl.location, pl.owner) : null; }, draw);
           if (f.elements.from) f.elements.from.onchange = () => { allRefresh(); draw(); };
@@ -449,15 +498,15 @@
             if (!isOut && pl.location == null) { toast('Choose or type a storage location'); return; }
             if (!isOut && pl.owner == null) { toast('Choose or type a product owner'); return; }
             const n = qty();
-            if (n < 1) { toast('Enter a quantity of 1 or more'); f.elements.qty.focus(); return; }
+            if (!(n > 0)) { toast('Enter a quantity above 0'); f.elements.qty.focus(); return; }
             if (isOut) {
               const here = qtyAt(base, pl.location, pl.owner);
-              if (n > here) { toast(`Only ${N(here)} at ${placeLabel(pl.location, pl.owner)}`); f.elements.qty.value = Math.max(1, here); draw(); return; }
+              if (n > here) { toast(`Only ${NU(here, product)} at ${placeLabel(pl.location, pl.owner)}`); f.elements.qty.value = here; draw(); return; }
             }
             let lowStockAt;            // undefined = unchanged
             if (f.elements.lowStockAt) {
               const raw = f.elements.lowStockAt.value.trim();
-              const v = raw === '' ? null : parseInt(raw, 10);
+              const v = raw === '' ? null : unitOf(product).dec ? parseFloat(raw) : parseInt(raw, 10);
               if (raw !== '' && (isNaN(v) || v < 0)) { toast('Low-stock warning must be 0 or more'); return; }
               if (v !== (product.lowStockAt ?? null)) lowStockAt = v;
             }
@@ -508,7 +557,7 @@
         targets.push({ project: pr, product: c?.product || null, moves: c?.moves || [], base: DB.bucketsOf(c?.moves || []) });
       }
     }
-    const projOpt = (t, i) => `<option value="${i}">${esc(t.project.name)} ${t.product === product ? '(this project)' : t.product ? `(${N(t.product.stock)} in stock)` : '(new here)'}</option>`;
+    const projOpt = (t, i) => `<option value="${i}">${esc(t.project.name)} ${t.product === product ? '(this project)' : t.product ? `(${esc(NU(t.product.stock, t.product))} in stock)` : '(new here)'}</option>`;
     const toPicks = (t, l, o) => `${locPick(t.project, l)}${ownPick(t.project, o)}`;
     return new Promise((resolve) => {
       sheet(`<h3>${xEdit ? 'Edit move between projects' : entry ? 'Edit move' : 'Move stock'}</h3>
@@ -526,7 +575,7 @@
             <div class="to-picks">${toPicks(targets[0], entry ? (xEdit ? entry.peerLocation || '' : entry.toLocation || '') : null,
               entry ? (xEdit ? entry.peerOwner || '' : entry.toOwner || '') : null)}</div>
           </div>
-          ${qtyHtml('Quantity moved', entry ? mvQty(entry) : 1, 1, true)}
+          ${qtyHtml(`${uCap(product)} moved`, entry ? mvQty(entry) : 1, 1, true, product)}
           <div class="preview" aria-live="polite"></div>
           ${noteHtml(entry?.note, 'e.g. loaded on truck for site')}
           <div class="actions">
@@ -553,15 +602,15 @@
             const n = qty(), fr = from(), l = readPick(f, 'loc'), o = readPick(f, 'own'), t = tgt();
             const lines = [];
             if (other()) {
-              const srcTot = product.stock - (entry ? entry.delta : 0), tTot = (t.product?.stock || 0) - (peer ? peer.delta : 0);
-              lines.push(`<b>${esc(project?.name || '')}</b>: <b>${N(srcTot)}</b> → <b class="${fr && fr.qty - n < 0 ? 'bad' : ''}">${N(srcTot - n)}</b>`);
-              if (fr) lines.push(`<span class="pv-sub">${esc(placeLabel(fr.location, fr.owner))}: ${N(fr.qty)} → ${N(fr.qty - n)}${fr.qty > 0 && fr.qty === n ? ' (empty)' : ''}</span>`);
-              lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(tTot + n)}</b>`);
-              if (l != null && o != null) { const q = qtyAt(t.base, l, o); lines.push(`<span class="pv-sub">${esc(placeLabel(l, o))}: ${N(q)} → ${N(q + n)}</span>`); }
+              const srcTot = DB.q2(product.stock - (entry ? entry.delta : 0)), tTot = DB.q2((t.product?.stock || 0) - (peer ? peer.delta : 0));
+              lines.push(`<b>${esc(project?.name || '')}</b>: <b>${N(srcTot)}</b> → <b class="${fr && fr.qty - n < 0 ? 'bad' : ''}">${N(DB.q2(srcTot - n))}</b> ${esc(uWord(product, DB.q2(srcTot - n)))}`);
+              if (fr) lines.push(`<span class="pv-sub">${esc(placeLabel(fr.location, fr.owner))}: ${N(fr.qty)} → ${N(DB.q2(fr.qty - n))}${fr.qty > 0 && fr.qty === n ? ' (empty)' : ''}</span>`);
+              lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(DB.q2(tTot + n))}</b> ${esc(uWord(product, DB.q2(tTot + n)))}`);
+              if (l != null && o != null) { const q = qtyAt(t.base, l, o); lines.push(`<span class="pv-sub">${esc(placeLabel(l, o))}: ${N(q)} → ${N(DB.q2(q + n))}</span>`); }
             } else {
-              if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(fr.qty - n)}</b>${fr.qty > 0 && fr.qty === n ? ' <span class="muted">(empty)</span>' : ''}`);
-              if (l != null && o != null) { const q = qtyAt(base, l, o); lines.push(`${esc(placeLabel(l, o))}: <b>${N(q)}</b> → <b>${N(q + n)}</b>`); }
-              lines.push(`Total stays <b>${N(product.stock)}</b>`);
+              if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(DB.q2(fr.qty - n))}</b>${fr.qty > 0 && fr.qty === n ? ' <span class="muted">(empty)</span>' : ''}`);
+              if (l != null && o != null) { const q = qtyAt(base, l, o); lines.push(`${esc(placeLabel(l, o))}: <b>${N(q)}</b> → <b>${N(DB.q2(q + n))}</b>`); }
+              lines.push(`Total stays <b>${NU(product.stock, product)}</b>`);
             }
             preview.innerHTML = lines.join('<br>');
           };
@@ -578,7 +627,7 @@
             draw();
           };
           applyVals(f, keep);
-          const qty = wireCommon(el, f, notes, draw);
+          const qty = wireCommon(el, f, notes, draw, 1, product);
           const allRefresh = wireAll(el, f, () => from()?.qty ?? null, draw);
           f.elements.from.onchange = () => { followOwner(); allRefresh(); draw(); };
           wireTo(el);
@@ -599,8 +648,8 @@
             const person = readPick(f, 'who');
             if (person == null) { toast(WHO_MSG); return; }
             if (!other() && fr.location === l && fr.owner === o) { toast('Pick a different storage location, product owner or project to move to'); return; }
-            if (n < 1) { toast('Enter a quantity of 1 or more'); return; }
-            if (n > fr.qty) { toast(`Only ${N(fr.qty)} at ${placeLabel(fr.location, fr.owner)}`); f.elements.qty.value = Math.max(1, fr.qty); draw(); return; }
+            if (!(n > 0)) { toast('Enter a quantity above 0'); return; }
+            if (n > fr.qty) { toast(`Only ${NU(fr.qty, product)} at ${placeLabel(fr.location, fr.owner)}`); f.elements.qty.value = fr.qty; draw(); return; }
             const d = readDate(f, today, entry, startDate);
             if (!d) return;
             const cand = other() ? { kind: 'xout', delta: -n, at: d.at, location: fr.location, owner: fr.owner }
@@ -630,7 +679,7 @@
           ${personHtml(people)}
           ${locPick(project, one ? one.location : hasUnsetLoc && !NAMES.locations.length ? '' : null)}
           ${ownPick(project, one ? one.owner : hasUnsetOwn && !NAMES.owners.length ? '' : soleOwner(project))}
-          ${qtyHtml('Actual count here', one ? one.qty : 0, 0)}
+          ${qtyHtml(`Actual count here${unitOf(product).key === 'each' ? '' : ` (${esc(unitOf(product).many)})`}`, one ? one.qty : 0, 0, false, product)}
           <div class="preview" aria-live="polite"></div>
           <div class="actions">
             <button type="button" class="btn" data-a="no">Cancel</button>
@@ -649,9 +698,10 @@
             const l = readPick(f, 'loc'), o = readPick(f, 'own');
             if (l == null || o == null) { preview.textContent = ''; return; }
             const here = qtyAt(buckets, l, o), n = qty();
-            preview.innerHTML = `Recorded at ${esc(placeLabel(l, o))}: <b>${N(here)}</b> → <b>${N(n)}</b><br>Total <b>${N(product.stock)}</b> → <b>${N(product.stock - here + n)}</b>`;
+            const tot = DB.q2(product.stock - here + n);
+            preview.innerHTML = `Recorded at ${esc(placeLabel(l, o))}: <b>${N(here)}</b> → <b>${N(n)}</b><br>Total <b>${N(product.stock)}</b> → <b>${N(tot)}</b> ${esc(uWord(product, tot))}`;
           };
-          const qty = wireCommon(el, f, [], draw, 0);
+          const qty = wireCommon(el, f, [], draw, 0, product);
           wirePicks(el, draw);
           draw();
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(null); };
@@ -679,8 +729,8 @@
   /** Stock before and after one entry, from a product's entries (any order). */
   function balanceAt(moves, id) {
     const list = moves.slice().sort((a, b) => b.at.localeCompare(a.at) || (b.createdAt || '').localeCompare(a.createdAt || ''));
-    let bal = list.reduce((t, m) => t + m.delta, 0);
-    for (const m of list) { const after = bal; bal -= m.delta; if (m.id === id) return { before: bal, after }; }
+    let bal = DB.q2(list.reduce((t, m) => t + m.delta, 0));
+    for (const m of list) { const after = bal; bal = DB.q2(bal - m.delta); if (m.id === id) return { before: bal, after }; }
     return null;
   }
 
@@ -705,7 +755,7 @@
       : m.kind === 'xout' ? [[e.location, e.owner], [e.peerLocation, e.peerOwner]]
       : m.kind === 'xin' ? [[e.peerLocation, e.peerOwner], [e.location, e.owner]] : [[e.location, e.owner]];
     const q = (e) => isMove ? e.qty : xf ? Math.abs(e.delta) : e.delta;
-    sheet(`<h3>${xf ? `Moved ${N(mvQty(m))} between projects` : `${moveLabel(m)} ${N(mvQty(m))}`}</h3>
+    sheet(`<h3>${xf ? `Moved ${esc(NU(mvQty(m), product))} between projects` : `${moveLabel(m)} ${esc(NU(mvQty(m), product))}`}</h3>
       <dl class="entry">
         <dt>Date</dt><dd>${esc(fmtWhen(m.at, m.dateOnly))}</dd>
         ${xf ? `<dt>From</dt><dd><b>${esc(fromProj)}</b><br>${fromPlace}</dd><dt>To</dt><dd><b>${esc(toProj)}</b><br>${toPlace}</dd>`
@@ -713,7 +763,7 @@
           : `<dt>Storage Location</dt><dd>${nameHtml(m.location)}</dd><dt>Product Owner</dt><dd>${nameHtml(m.owner)}</dd>`}
         <dt>Team Member</dt><dd>${nameHtml(m.person)}</dd>
         ${xf ? `<dt>${esc(here)}</dt><dd>${N(before)} → ${N(after)}</dd>${peerBal ? `<dt>${esc(there)}</dt><dd>${N(peerBal.before)} → ${N(peerBal.after)}</dd>` : ''}`
-          : `<dt>Total</dt><dd>${N(before)} → ${N(after)}</dd>`}
+          : `<dt>Total</dt><dd>${N(before)} → ${esc(NU(after, product))}</dd>`}
         <dt>Note</dt><dd>${m.note ? esc(m.note) : '<span class="muted">None</span>'}</dd>
       </dl>
       ${xf ? `<p class="hint">${peer ? 'Editing or deleting this changes both projects.' : `The other half of this move is gone (its product or project was deleted). You can only delete this entry.`}</p>` : ''}
@@ -754,9 +804,9 @@
         };
         el.querySelector('[data-a=del]').onclick = async () => {
           close();
-          const body = xf ? (peer ? `The ${N(mvQty(m))} moved go back to ${placeLabel(out.location, out.owner)} in ${fromProj}, and the entry is removed from History in both projects.`
+          const body = xf ? (peer ? `The ${NU(mvQty(m), product)} moved go back to ${placeLabel(out.location, out.owner)} in ${fromProj}, and the entry is removed from History in both projects.`
               : `Stock at ${placeLabel(m.location, m.owner)} will change by ${signed(-m.delta)} to undo it, and the entry is removed from History.`)
-            : isMove ? `The ${N(m.qty)} moved go back to ${placeLabel(m.location, m.owner)}, and the entry is removed from History.`
+            : isMove ? `The ${NU(m.qty, product)} moved go back to ${placeLabel(m.location, m.owner)}, and the entry is removed from History.`
             : `Stock at ${placeLabel(m.location, m.owner)} will change by ${signed(-m.delta)} to undo it, and the entry is removed from History.`;
           if (await confirmSheet('Delete this entry?', body)) {
             try { await DB.deleteMovement(m.id); toast('Entry deleted'); }
@@ -1200,8 +1250,8 @@
   /** Sort for a product list: by part number, description or lowest stock (x.qty) first. */
   const listSort = (sort, pn, desc) => ({ pn: (a, b) => natCmp(pn(a), pn(b)), desc: (a, b) => natCmp(desc(a), desc(b)),
     low: (a, b) => a.qty - b.qty || natCmp(pn(a), pn(b)) }[sort] || ((a, b) => natCmp(pn(a), pn(b))));
-  /** "8 products / 16,005 units" on two short lines, so neither gets cut off. */
-  const summaryHtml = (n, units, there) => `<span>${plural(n, 'product')}</span><span>${plural(units, 'unit')}${there ? ' there' : ''}</span>`;
+  /** "8 products" (1.33: no "16,005 units" total any more: boxes, feet and rolls don't add up). */
+  const summaryHtml = (n, there) => `<span>${plural(n, 'product')}${there ? ' there' : ''}</span>`;
   const filtBtnHtml = (n, open) => `<button type="button" class="filt-btn ${n || open ? 'on' : ''}" id="filtBtn" aria-label="Filters and sort" aria-expanded="${!!open}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4"/></svg><span class="badge" ${n ? '' : 'hidden'}>${n}</span></button>`;
   /** Wires the Filters button and its form. st.filtOpen or st.open = shown; keys = filter fields reset by Clear. */
   function wireFilters(frag, st, keys, nFilters, draw) {
@@ -1238,7 +1288,7 @@
         <a class="card row" href="#/p/${p.id}">
           <div class="proj-icon">${esc((p.name.trim()[0] || '?').toUpperCase())}</div>
           <div class="grow"><div class="t wrap2">${esc(p.name)}</div>
-            <div class="s">${plural(p.items, 'product')} · ${plural(p.units, 'unit')} in stock</div></div>
+            <div class="s">${plural(p.items, 'product')}</div></div>
           ${p.low ? `<button type="button" class="tag low proj-low" data-low="${p.id}" aria-label="Show the ${p.low} low-stock ${p.low === 1 ? 'product' : 'products'}">${N(p.low)} low</button>` : ''}
           ${ICON.chev}
         </a>`).join('')}</div>`
@@ -1355,12 +1405,11 @@
       shown = shown.map(p => ({ p, qty: placed ? p.stock : (places[p.id] || []).filter(placeOk).reduce((a, b) => a + b.qty, 0) }))
         .filter(x => placed || (places[x.p.id] || []).some(placeOk));
       shown.sort(listSort(st.sort, x => x.p.partNumber || x.p.description, x => x.p.description || x.p.partNumber));
-      const units = shown.reduce((a, x) => a + x.qty, 0);
-      sumEl.replaceChildren(h(summaryHtml(shown.length, units, !placed)));
+      sumEl.replaceChildren(h(summaryHtml(shown.length, !placed)));
       const view = listView();
       list.className = `list view-${view}`;
       list.replaceChildren(h(shown.length ? shown.map(({ p, qty }) => productItemHtml({ href: `#/i/${p.id}`, peek: p.id, photo: p.photo, pn: p.partNumber,
-          low: isLow(p), desc: p.description, qty, unit: placed ? 'in stock' : 'there', lowCls: isLow(p) ? 'low' : '' }, view)).join('')
+          low: isLow(p), desc: p.description, qty, unit: esc(uWord(p, qty)), lowCls: isLow(p) ? 'low' : '' }, view)).join('')
         : `<div class="empty">${q || nFilters() ? `No products match${q ? ` “${esc(searchTerm)}”` : ''}${lowOnly ? ' in low stock' : ''}${nFilters() ? ' with these filters' : ''}.` : 'No low-stock products.'}</div>`));
     };
     const sumEl = frag.getElementById('projSum');
@@ -1396,7 +1445,7 @@
    *  starts with a Project dropdown) or Edit product. allKey (1.14): edit every project's
    *  copy of an Inventory tab item at once (part number, description, photos). */
   async function viewProductForm(projectId, productId, fromInv = false, allKey = null) {
-    const [allProjects, people, { items }] = await Promise.all([DB.listProjects(), DB.listPeople(), inventoryItems()]);
+    const [allProjects, people, { items }, addedUnits] = await Promise.all([DB.listProjects(), DB.listPeople(), inventoryItems(), DB.listUnits()]);
     const notesFor = (pid) => pid ? DB.recentNotes(pid).catch(() => []) : Promise.resolve([]);
     const today = toDateInput();
     const allItem = allKey ? items.find(i => i.key === allKey) : null;
@@ -1422,6 +1471,9 @@
       back: allItem ? `#/inventory/${encodeURIComponent(allKey)}` : existing ? `#/i/${productId}` : fromInv ? '#/inventory' : `#/p/${projectId}` });
 
     const photos = allItem ? allItem.photos.slice() : productPhotos(existing || {});   // main photo first
+    // 1.33: the unit (the same in every project's copy of a part number)
+    const startUnit = allItem ? allItem.unit : existing?.unit || 'each';
+    const startPer = allItem ? allItem.perUnit : existing?.perUnit ?? null;
     const placeStart = (pr) => {
       const last = pr ? lastPlace.get(pr.id) : {};
       return { loc: (pr?.locations || []).includes(last.location) ? last.location : null,
@@ -1463,10 +1515,19 @@
       <label class="field"><span>Description</span>
         <textarea class="input" name="description" placeholder="What is it? Size, color, where it's used…">${esc(existing?.description)}</textarea>
       </label>
-      ${existing ? '' : `<label class="field"><span>Quantity</span>
+      <label class="field"><span>Unit</span>
+        <select class="input" name="unit">${unitOptionsHtml(startUnit, addedUnits)}</select>
+        <input class="input" name="unitNew" placeholder="Name of the new unit, e.g. Roll or Case" autocapitalize="words" hidden>
+        <small class="hint">How it's counted. Feet, meters and units you add can have decimals.${existing || allItem ? " Changing it doesn't change the numbers, only what they count. It changes in every project that has this part number." : ''}</small>
+      </label>
+      <label class="field" id="perBox" ${unitOf(startUnit).pack ? '' : 'hidden'}><span>How many in one box? (optional)</span>
+        <input class="input" name="perUnit" type="number" inputmode="decimal" min="0" step="any" value="${startPer ?? ''}" placeholder="e.g. 100">
+        <small class="hint">Only a reminder, shown as “Box of 100”. Counts stay in boxes.</small>
+      </label>
+      ${existing ? '' : `<label class="field"><span id="qtyLbl">${unitOf(startUnit).key === 'each' ? 'Quantity' : `Quantity (${esc(unitOf(startUnit).many)})`}</span>
         <div class="stepper">
           <button type="button" class="qbtn minus" data-s="-1">−</button>
-          <input class="input" name="initialStock" type="number" inputmode="numeric" min="0" step="1" value="1">
+          <input class="input" name="initialStock" type="number" ${qtyAttrs(startUnit, 0)} value="1">
           <button type="button" class="qbtn plus" data-s="1">+</button>
         </div></label>
         <div id="startPlace">
@@ -1478,7 +1539,7 @@
           ${noteHtml('', 'e.g. PO 4417, delivery from supplier')}
         </div>`}
       ${allItem ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
-        <input class="input" name="lowStockAt" type="number" inputmode="numeric" min="0" step="1" value="${existing?.lowStockAt ?? ''}" placeholder="Off">
+        <input class="input" name="lowStockAt" type="number" ${qtyAttrs(startUnit, 0)} value="${existing?.lowStockAt ?? ''}" placeholder="Off">
         <small class="hint">Flag this product when the total in stock is at or below this number. Leave empty for no warning.</small>
       </label>`}
       <div class="actions" style="margin-top:20px">
@@ -1529,10 +1590,38 @@
 
     // Starting stock needs a location and owner; those fields show once the quantity is above 0.
     const startPlace = frag.getElementById('startPlace');
-    const syncStart = () => { if (startPlace) startPlace.hidden = !((parseInt(form.elements.initialStock.value, 10) || 0) > 0); };
+    // Unit (1.33): "Add a new unit…" shows a box to type it; Box shows "How many in one box?".
+    // The quantity and low-stock boxes follow the unit (decimals for feet, meters and added units).
+    const unitSel = form.elements.unit, unitNew = form.elements.unitNew;
+    let unitTouched = false;
+    const curUnit = () => unitSel.value === '__new' ? (unitNew.value.trim() || 'each') : unitSel.value;
+    const setNumAttrs = (input, min) => { if (!input) return; const t = document.createElement('div'); t.innerHTML = `<input ${qtyAttrs(curUnit(), min)}>`;
+      for (const a of ['inputmode', 'step', 'min']) input.setAttribute(a, t.firstChild.getAttribute(a)); };
+    const syncUnit = () => {
+      const u = unitOf(curUnit());
+      unitNew.hidden = unitSel.value !== '__new';
+      form.querySelector('#perBox').hidden = !u.pack;
+      const lbl = form.querySelector('#qtyLbl');
+      if (lbl) lbl.textContent = u.key === 'each' ? 'Quantity' : `Quantity (${u.many})`;
+      setNumAttrs(form.elements.initialStock, 0); setNumAttrs(form.elements.lowStockAt, 0);
+      // whole-number units drop any decimals already typed
+      if (!u.dec && form.elements.initialStock) { const v = parseFloat(form.elements.initialStock.value); if (!isNaN(v) && v !== Math.trunc(v)) form.elements.initialStock.value = Math.trunc(v); }
+    };
+    /** Picks a unit in the dropdown, adding an option for a unit that isn't on it yet. */
+    const pickUnit = (k) => {
+      k = k || 'each';
+      if (![...unitSel.options].some(o => o.value === k)) unitSel.add(new Option(unitOf(k).name, k), unitSel.options.length - 1);
+      unitSel.value = k; syncUnit();
+    };
+    unitSel.addEventListener('change', () => {
+      unitTouched = true; syncUnit();
+      if (unitSel.value === '__new') setTimeout(() => unitNew.focus(), 30);
+    });
+    unitNew.addEventListener('input', syncUnit);
+    const syncStart = () => { if (startPlace) startPlace.hidden = !(readQty(form.elements.initialStock.value, curUnit()) > 0); };
     frag.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
       const q = form.elements.initialStock;
-      q.value = Math.max(0, (parseInt(q.value, 10) || 0) + (+b.dataset.s));
+      q.value = Math.max(0, DB.q2(readQty(q.value, curUnit()) + (+b.dataset.s)));
       syncStart();
     });
     let setNotes = () => {};
@@ -1571,12 +1660,12 @@
         dupHere = here.product;
         const name = pn || productName(here.product);
         if (existing) {
-          dup.innerHTML = `<b>${esc(name)} is already in ${esc(here.project.name)}</b> (${N(here.product.stock)} in stock). Add stock to it instead, so it isn't listed twice.
+          dup.innerHTML = `<b>${esc(name)} is already in ${esc(here.project.name)}</b> (${esc(NU(here.product.stock, here.product))} in stock). Add stock to it instead, so it isn't listed twice.
             <div class="actions"><button type="button" class="btn primary" data-a="open">Open it</button></div>`;
           dup.querySelector('[data-a=open]').onclick = () => go(`#/i/${here.product.id}`, true);
         } else {
           // 1.23: straight to Add stock on that product, instead of a second copy.
-          dup.innerHTML = `<b>You already have ${esc(name)} in ${esc(here.project.name)}</b> (${N(here.product.stock)} in stock). Add stock to it, so it isn't listed twice.
+          dup.innerHTML = `<b>You already have ${esc(name)} in ${esc(here.project.name)}</b> (${esc(NU(here.product.stock, here.product))} in stock). Add stock to it, so it isn't listed twice.
             <div class="actions"><button type="button" class="btn primary" data-a="open">+ Add stock to it</button></div>`;
           dup.querySelector('[data-a=open]').onclick = async () => {
             await DB.clearDraft().catch(() => {});
@@ -1586,6 +1675,8 @@
         }
       } else if (rows.length && !existing) {
         const src = rows[0].product;
+        // 1.33: the unit is the same in every project, so a part number already in use brings its unit
+        if (!unitTouched && (src.unit || 'each') !== curUnit()) { pickUnit(src.unit); if (src.perUnit && !form.elements.perUnit.value) form.elements.perUnit.value = src.perUnit; }
         dup.innerHTML = `<b>${esc(pn)} is already in ${esc(rows.map(r => r.project.name).join(', '))}.</b> It will show once on the Inventory tab, with the total of every project.
           ${(!form.elements.description.value.trim() && src.description) || (!photos.length && productPhotos(src).length) ? `<div class="actions"><button type="button" class="btn" data-a="fill">Use its description and photos</button></div>` : ''}`;
         const fill = dup.querySelector('[data-a=fill]');
@@ -1639,6 +1730,7 @@
       if (hit) {
         if (hit.product.partNumber) fillPn(hit.product.partNumber, true);
         if (!descEl.value.trim() && hit.product.description) descEl.value = hit.product.description;
+        if (!unitTouched && (hit.product.unit || 'each') !== curUnit()) pickUnit(hit.product.unit);
         if (!photos.length && productPhotos(hit.product).length) { photos.push(...productPhotos(hit.product)); showPhoto(); }
         bc = { status: 'known', from: hit.project.name }; drawBc(); checkDup(); saveDraft();
         toast(`Barcode matched: ${productName(hit.product)}`);
@@ -1692,6 +1784,7 @@
       const f = form.elements;
       const o = { proj: projectId, partNumber: f.partNumber.value, description: f.description.value,
         initialStock: f.initialStock?.value, lowStockAt: f.lowStockAt.value, barcode,
+        unit: f.unit.value, unitNew: f.unitNew.value, perUnit: f.perUnit.value,
         // Only a changed date is kept, so a form picked up the next day doesn't quietly back-date itself.
         date: f.date && f.date.value !== toDateInput() ? f.date.value : '', note: f.note?.value || '' };
       for (const n of PICKS) if (f[n]) o[n] = { v: f[n].value, t: f[`${n}New`].value };
@@ -1701,7 +1794,7 @@
       clearTimeout(draftTimer); draftTimer = null;
       if (existing || !form.isConnected) return;
       const fields = readFields();
-      const has = photos.length || barcode || fields.partNumber.trim() || fields.description.trim() || fields.lowStockAt.trim() || fields.date || fields.note.trim();
+      const has = photos.length || barcode || fields.partNumber.trim() || fields.description.trim() || fields.lowStockAt.trim() || fields.date || fields.note.trim() || fields.unit !== 'each';
       try {
         if (has) await DB.setDraft({ key: draftKey, route: location.hash, at: Date.now(), fields, photos: photos.slice() });
         else { const d = await DB.getDraft(); if (d?.key === draftKey) await DB.clearDraft(); }
@@ -1728,6 +1821,11 @@
         form.elements.description.value = f.description || '';
         if (form.elements.initialStock && f.initialStock != null) form.elements.initialStock.value = f.initialStock;
         form.elements.lowStockAt.value = f.lowStockAt || '';
+        if (f.unit) {
+          if (f.unit !== '__new') pickUnit(f.unit); else { unitSel.value = '__new'; unitNew.value = f.unitNew || ''; syncUnit(); }
+          unitTouched = f.unit !== 'each';
+          form.elements.perUnit.value = f.perUnit || '';
+        }
         if (form.elements.date && f.date && f.date <= toDateInput()) form.elements.date.value = f.date;
         if (form.elements.note) { form.elements.note.value = f.note || ''; form.elements.note.oninput?.(); }
         for (const n of PICKS) {
@@ -1763,16 +1861,28 @@
       if (fromInv && !projectId) { toast('Choose the project to add it to'); form.elements.proj.focus(); return; }
       if (!partNumber && !description) { toast('Add a part number or description'); form.elements.partNumber.focus(); return; }
       if (dupHere) { toast(`Already in ${project.name}. Tap + Add stock to it to add stock there.`); dup.scrollIntoView({ block: 'center' }); return; }
+      // 1.33: unit. A typed unit that matches one on the list (e.g. "feet", "box") uses that one.
+      let unit = unitSel.value;
+      if (unit === '__new') {
+        const typed = unitNew.value.trim();
+        if (!typed) { toast('Type the name of the new unit'); unitNew.focus(); return; }
+        const t = typed.toLowerCase();
+        unit = UNITS.find(u => [u.key, u.name.toLowerCase(), u.one, u.many].includes(t))?.key
+          || [...unitSel.options].map(o => o.value).find(v => v !== '__new' && v.toLowerCase() === t) || typed;
+        await DB.addUnit(unit);
+      }
+      const perRaw = form.elements.perUnit.value.trim();
+      const perUnit = unitOf(unit).pack && perRaw !== '' && parseFloat(perRaw) > 0 ? DB.q2(parseFloat(perRaw)) : null;
       if (allItem) {
-        for (const c of copies) await DB.saveProduct({ id: c.id, projectId: c.projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1) });
+        for (const c of copies) await DB.saveProduct({ id: c.id, projectId: c.projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1), unit, perUnit });
         toast(`Saved in ${plural(copies.length, 'project')}`);
         goBack(`#/inventory/${encodeURIComponent(invKey({ ...copies[0], partNumber }))}`);
         return;
       }
       const lowRaw = form.elements.lowStockAt.value.trim();
-      const lowStockAt = lowRaw === '' ? null : parseInt(lowRaw, 10);
+      const lowStockAt = lowRaw === '' ? null : readQty(lowRaw, unit);
       if (lowRaw !== '' && (isNaN(lowStockAt) || lowStockAt < 0)) { toast('Low-stock warning must be 0 or more'); return; }
-      const initialStock = existing ? undefined : Math.max(0, parseInt(form.elements.initialStock.value, 10) || 0);
+      const initialStock = existing ? undefined : Math.max(0, readQty(form.elements.initialStock.value, unit));
       let location, owner, person, when, note;
       if (initialStock > 0) {
         when = readDate(form, toDateInput(), null);
@@ -1787,12 +1897,19 @@
       }
       const rec = await DB.saveProduct({
         id: existing?.id, projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1),
-        initialStock, location, owner, person, lowStockAt, at: when?.at, dateOnly: when?.dateOnly, note,
+        initialStock, location, owner, person, lowStockAt, at: when?.at, dateOnly: when?.dateOnly, note, unit, perUnit,
       });
+      // 1.33: the unit is the same in every project's copy of this part number
+      const sameItem = items.find(i => i.key === invKey(rec));
+      for (const r of sameItem && sameItem.key.startsWith('pn:') ? sameItem.rows : []) {
+        const c = r.product;
+        if (c.id === rec.id || ((c.unit || 'each') === unit && (c.perUnit ?? null) === perUnit)) continue;
+        await DB.saveProduct({ id: c.id, partNumber: c.partNumber, description: c.description, unit, perUnit });
+      }
       if (!existing) { clearTimeout(draftTimer); draftTimer = null; await DB.clearDraft().catch(() => {}); }
       if (fromInv) ss.set('invLastProj', projectId);
       const onDay = when?.dateOnly ? ` on ${fmtDay(toDateInput(new Date(when.at)))}` : '';
-      toast(existing ? 'Saved' : initialStock > 0 ? `Added ${N(initialStock)} to ${project.name}${onDay}` : `Added to ${project.name}`);
+      toast(existing ? 'Saved' : initialStock > 0 ? `Added ${NU(initialStock, unit)} to ${project.name}${onDay}` : `Added to ${project.name}`);
       goBack(existing ? `#/i/${rec.id}` : fromInv ? `#/inventory/${encodeURIComponent(invKey(rec))}` : `#/p/${projectId}`);
     };
     return frag;
@@ -1814,8 +1931,13 @@
     e.preventDefault(); e.stopPropagation();
     go(listHash(t.dataset.list, t.dataset.name));
   }, true);
-  const placeTableHtml = (places) => `<table class="ptable">
-    <thead><tr><th>Storage Location</th><th>Product Owner</th><th class="n">Qty</th></tr></thead>
+  /** 1.33: the unit under a product's name in report tables: "Unit: Box (of 100)". */
+  const unitLineHtml = (p) => `<div class="rp-ds rp-u">Unit: ${esc(unitOf(p).name)}${packText(p) ? ` (of ${N(p.perUnit)})` : ''}</div>`;
+  /** 1.33: "Box of 100" under the product name, when set. */
+  const packTagHtml = (p) => packText(p) ? `<p class="pack-tag"><span>${esc(packText(p))}</span></p>` : '';
+  /** 1.33: the Qty column is named for the unit ("Boxes", "Feet"); p is the product. */
+  const placeTableHtml = (places, p) => `<table class="ptable">
+    <thead><tr><th>Storage Location</th><th>Product Owner</th><th class="n">${unitOf(p).key === 'each' ? 'Qty' : esc(uCap(p))}</th></tr></thead>
     <tbody>${sortPlaces(places).map(b => `<tr><td>${ICO_PIN}${listLinkHtml('locations', b.location)}</td><td>${ICO_USER}${listLinkHtml('owners', b.owner)}</td><td class="n">${N(b.qty)}</td></tr>`).join('')}</tbody></table>`;
 
   // ---------- 1.19: product list views (List / Big photos / Grid) ----------
@@ -1871,7 +1993,7 @@
     // 1.28: the Low tag sits under the count, so a long part number can't push it off the card.
     const count = `<div class="count ${r.qty ? '' : 'zero'} ${r.lowCls || ''}"><span class="n">${N(r.qty)}</span><span class="l">${r.unit}</span>${r.low ? '<span class="tag low">Low</span>' : ''}</div>`;
     if (view === 'grid') return `<a class="card gcard" href="${r.href}" data-peek="${esc(r.peek)}">
-        <div class="gphoto">${thumb}<span class="gqty ${r.qty ? '' : 'zero'}">${N(r.qty)}</span>${r.low ? '<span class="tag low">Low</span>' : ''}</div>
+        <div class="gphoto">${thumb}<span class="gqty ${r.qty ? '' : 'zero'}">${N(r.qty)}${r.unit && r.unit !== 'each' ? ` <small>${r.unit}</small>` : ''}</span>${r.low ? '<span class="tag low">Low</span>' : ''}</div>
         <div class="gtext"><div class="t pn2">${esc(r.pn || '—')}</div><div class="s">${esc(r.desc)}</div></div></a>`;
     return `<a class="card row" href="${r.href}" data-peek="${esc(r.peek)}">${thumb}
         <div class="grow"><div class="t pn2">${esc(r.pn || '—')}</div><div class="s">${esc(r.desc)}</div>${r.sub ? `<div class="s inv-where">${r.sub}</div>` : ''}</div>
@@ -1910,7 +2032,7 @@
     try {
       if (!pid) {
         const rec = await DB.saveProduct({ projectId: target.projectId, partNumber: target.partNumber, description: target.description, barcode: target.barcode || null,
-          photo: target.photo || null, morePhotos: target.morePhotos || [], lowStockAt: lowStockAt ?? null, initialStock: 0 });
+          photo: target.photo || null, morePhotos: target.morePhotos || [], lowStockAt: lowStockAt ?? null, initialStock: 0, unit: target.unit, perUnit: target.perUnit });
         pid = rec.id; created = true;
       }
       res = await DB.addMovement({ productId: pid, ...entry });
@@ -1925,9 +2047,9 @@
     if (!movement) return;
     const pName = choices ? choices.find(c => c.product === target)?.project.name : null;
     const there = pName ? ` there` : ' in stock';
-    const msg = r.kind === 'move' ? `Moved ${N(r.qty)} to ${placeLabel(r.toLocation, r.toOwner)}${pName ? ` in ${pName}` : ''}`
-      : `${r.delta > 0 ? 'Added' : 'Removed'} ${N(Math.abs(r.delta))}${pName ? ` ${r.delta > 0 ? 'to' : 'from'} ${pName}` : ''} · ${N(after.stock)}${there}`;
-    const lowNote = lowStockAt !== undefined ? (lowStockAt == null ? ' · Warning off' : ` · Warns at ${lowStockAt}`) : '';
+    const msg = r.kind === 'move' ? `Moved ${NU(r.qty, after)} to ${placeLabel(r.toLocation, r.toOwner)}${pName ? ` in ${pName}` : ''}`
+      : `${r.delta > 0 ? 'Added' : 'Removed'} ${NU(Math.abs(r.delta), after)}${pName ? ` ${r.delta > 0 ? 'to' : 'from'} ${pName}` : ''} · ${N(after.stock)}${there}`;
+    const lowNote = lowStockAt !== undefined ? (lowStockAt == null ? ' · Warning off' : ` · Warns at ${N(lowStockAt)}`) : '';
     if (r.delta < 0 && await offerArchiveIfEmpty(target.projectId)) return;   // 1.31
     toast(msg + lowNote + (DB.isLow(after) && r.delta < 0 ? ' · Low stock' : ''), [
       { label: 'Undo', run: async () => {
@@ -1948,7 +2070,7 @@
     if (!res.movement) return;
     const fromName = PNAME[src.projectId] || 'this project';
     if (await offerArchiveIfEmpty(src.projectId)) return;   // 1.31
-    toast(`Moved ${N(r.qty)} to ${toName} · ${N(res.product.stock)} left in ${fromName}`, [
+    toast(`Moved ${NU(r.qty, src)} to ${toName} · ${N(res.product.stock)} left in ${fromName}`, [
       { label: 'Undo', run: async () => {
         try {
           await DB.deleteMovement(res.movement.id);
@@ -1964,10 +2086,10 @@
       <button class="btn" data-act="move" ${canTake ? '' : 'disabled'}>⇄ Move</button>
       <button class="btn in" data-act="in">+ Add</button>
     </div>`;
-  const histItemHtml = (m, extra = '') => `
+  const histItemHtml = (m, extra = '', p = null) => `
         ${badgeHtml(m)}
         <div class="grow" style="flex:1;min-width:0">
-          <div class="what">${entryWhat(m)}${m.editedAt ? ' <span class="tag">edited</span>' : ''}${extra}</div>
+          <div class="what">${entryWhat(m, p)}${m.editedAt ? ' <span class="tag">edited</span>' : ''}${extra}</div>
           <div class="when">${esc(fmtWhen(m.at, m.dateOnly))}</div>
           <div class="where">${entryPlaceHtml(m)}</div>
           ${m.person ? `<div class="who">By ${esc(m.person)}</div>` : ''}
@@ -1979,20 +2101,20 @@
   function lowStockSheet(rows) {
     sheet(`<h3>Low-stock warning</h3>
       <p class="desc" style="margin-top:-8px">Show <b>Low</b> when the stock is at or below this number. Leave empty for no warning.</p>
-      <form>${rows.map((r, i) => `<label class="field"><span>${esc(r.name)} · ${N(r.product.stock)} in stock</span>
-        <input class="input" name="low${i}" type="number" inputmode="numeric" min="0" step="1" value="${r.product.lowStockAt ?? ''}" placeholder="Off"></label>`).join('')}
+      <form>${rows.map((r, i) => `<label class="field"><span>${esc(r.name)} · ${esc(NU(r.product.stock, r.product))} in stock</span>
+        <input class="input" name="low${i}" type="number" ${qtyAttrs(r.product, 0)} value="${r.product.lowStockAt ?? ''}" placeholder="Off"></label>`).join('')}
         <div class="actions"><button type="button" class="btn" data-a="no">Cancel</button><button class="btn primary">Save</button></div></form>`,
       (el, close) => {
         const f = el.querySelector('form');
         el.querySelector('[data-a=no]').onclick = close;
         f.onsubmit = async (e) => {
           e.preventDefault();
-          const vals = rows.map((r, i) => { const raw = f.elements[`low${i}`].value.trim(); return raw === '' ? null : parseInt(raw, 10); });
+          const vals = rows.map((r, i) => { const raw = f.elements[`low${i}`].value.trim(); return raw === '' ? null : unitOf(r.product).dec ? DB.q2(parseFloat(raw)) : parseInt(raw, 10); });
           if (vals.some(v => v != null && (isNaN(v) || v < 0))) { toast('Low-stock warning must be 0 or more'); return; }
           close();
           let n = 0;
           for (const [i, r] of rows.entries()) if (vals[i] !== (r.product.lowStockAt ?? null)) { await DB.setLowStock(r.product.id, vals[i]); n++; }
-          toast(!n ? 'No changes' : rows.length === 1 ? (vals[0] == null ? 'Low-stock warning off' : `Warns at ${vals[0]} or less`) : 'Low-stock warnings saved');
+          toast(!n ? 'No changes' : rows.length === 1 ? (vals[0] == null ? 'Low-stock warning off' : `Warns at ${NU(vals[0], rows[0].product)} or less`) : 'Low-stock warnings saved');
           render();
         };
       });
@@ -2005,7 +2127,7 @@
     if (!r) return;
     try {
       const { movement } = await DB.setCount({ productId: p.id, ...r });
-      toast(movement ? `Count set: ${N(r.count)} at ${placeLabel(r.location, r.owner)}` : 'Count already matches');
+      toast(movement ? `Count set: ${NU(r.count, p)} at ${placeLabel(r.location, r.owner)}` : 'Count already matches');
     } catch { toast('Could not save'); }
     render();
   }
@@ -2040,30 +2162,30 @@
 
     // stock before and after each entry, newest first
     let bal = p.stock;
-    const rows = moves.map(m => { const after = bal; bal -= m.delta; return { m, before: bal, after }; });
+    const rows = moves.map(m => { const after = bal; bal = DB.q2(bal - m.delta); return { m, before: bal, after }; });
     const places = DB.bucketsOf(moves).filter(b => b.qty !== 0);
     const low = !arch && DB.isLow(p);
     const photos = productPhotos(p);
 
     const frag = h(`<div>
       ${arch ? archivedBannerHtml(project, true) : ''}
-      <div class="prod-title"><h2>${esc(p.partNumber || p.description || 'Untitled')}</h2>${p.partNumber && p.description ? `<p>${esc(p.description)}</p>` : ''}</div>
+      <div class="prod-title"><h2>${esc(p.partNumber || p.description || 'Untitled')}</h2>${p.partNumber && p.description ? `<p>${esc(p.description)}</p>` : ''}${packTagHtml(p)}</div>
       ${galleryHtml(photos)}
       <div class="card stockbox-wrap ${low ? 'is-low' : ''}">
         <div class="stockbox">
           <div><div class="lbl strong">In stock in this project${low ? ' <span class="tag low">Low</span>' : ''}</div>
             <div class="low-line">${esc(project?.name || '')}</div></div>
-          <div class="big ${p.stock ? '' : 'zero'} ${low ? 'low' : ''}">${N(p.stock)}</div>
+          <div class="big ${p.stock ? '' : 'zero'} ${low ? 'low' : ''}">${N(p.stock)}<small class="big-u">${esc(uWord(p, p.stock))}</small></div>
         </div>
-        ${places.length ? placeTableHtml(places) : `<div class="ptable-empty">None in stock here.</div>`}
-        ${arch ? '' : lowRowHtml(p.lowStockAt != null ? `At ${N(p.lowStockAt)} or less` : 'Off')}
+        ${places.length ? placeTableHtml(places, p) : `<div class="ptable-empty">None in stock here.</div>`}
+        ${arch ? '' : lowRowHtml(p.lowStockAt != null ? `At ${NU(p.lowStockAt, p)} or less` : 'Off')}
       </div>
       ${arch ? '' : actionsHtml(p.stock > 0)}
       ${others > 0 ? `<a class="card row all-link" href="#/inventory/${encodeURIComponent(item.key)}">
-        <div class="grow"><div class="t">In all projects: ${N(item.total)}</div><div class="s">Also in ${plural(others, 'other project')}</div></div>${ICON.chev}</a>` : ''}
+        <div class="grow"><div class="t">In all projects: ${esc(NU(item.total, p))}</div><div class="s">Also in ${plural(others, 'other project')}</div></div>${ICON.chev}</a>` : ''}
       <h2 class="section">History</h2>
       ${rows.length ? `<ul class="card hist">${rows.map(({ m, before, after }) => `
-        <li data-id="${m.id}">${histItemHtml(m)}
+        <li data-id="${m.id}">${histItemHtml(m, '', p)}
           <div class="bal" aria-label="Stock before and after">${N(before)} → <b>${N(after)}</b></div>
         </li>`).join('')}</ul>`
       : `<div class="card empty" style="padding:24px">No stock changes yet.</div>`}
@@ -2108,7 +2230,9 @@
     }
     for (const it of items.values()) {
       it.rows.sort((a, b) => natCmp(a.project.name, b.project.name));
-      it.total = it.rows.reduce((a, r) => a + r.product.stock, 0);
+      it.total = DB.q2(it.rows.reduce((a, r) => a + r.product.stock, 0));
+      it.unit = it.rows[0].product.unit || 'each';     // 1.33: the same in every project
+      it.perUnit = it.rows.find(r => r.product.perUnit)?.product.perUnit || null;
       it.low = it.rows.some(r => DB.isLow(r.product));
       it.locations = new Set(it.rows.flatMap(r => r.buckets.filter(b => b.qty).map(b => b.location)));
       // every photo of every project's copy, the item's main photo first; copies made from
@@ -2191,8 +2315,7 @@
         desc: (a, b) => natCmp(a.it.description || a.it.partNumber, b.it.description || b.it.partNumber),
         low: (a, b) => a.qty - b.qty || natCmp(a.it.partNumber, b.it.partNumber) }[st.sort];
       shown.sort(cmp);
-      const units = shown.reduce((a, s) => a + s.qty, 0);
-      sumEl.replaceChildren(h(summaryHtml(shown.length, units, st.loc !== ALL || st.own !== ALL)));
+      sumEl.replaceChildren(h(summaryHtml(shown.length, st.loc !== ALL || st.own !== ALL)));
       const view = listView();
       list.className = `list view-${view}`;
       list.replaceChildren(h(shown.length ? shown.map(({ it, rows, qty }) => {
@@ -2201,7 +2324,7 @@
         const nLoc = it.locations.size;
         return productItemHtml({ href: `#/inventory/${encodeURIComponent(it.key)}`, peek: it.key, photo: it.photo, pn: it.partNumber, low: it.low,
           desc: it.description, sub: `${where}${nLoc ? ` · ${plural(nLoc, 'storage location')}` : ''}`, qty,
-          unit: st.loc !== ALL || st.own !== ALL ? 'there' : 'in stock' }, view);
+          unit: esc(uWord(it, qty)) }, view);
       }).join('') : `<div class="empty">No products match${q ? ` “${esc(st.q)}”` : ''}${st.low ? ' in low stock' : ''}${nFilters() ? ' with these filters' : ''}.</div>`));
     };
 
@@ -2240,7 +2363,7 @@
     // each option first asks which project (Edit can also change all of them at once).
     const which = (title, rows, run, extra = []) => {
       if (rows.length === 1 && !extra.length) return run(rows[0]);
-      menuSheet(title, [...extra, ...rows.map(r => ({ label: `${r.project.name} · ${N(r.product.stock)} in stock`, run: () => run(r) }))], 'Which project?');
+      menuSheet(title, [...extra, ...rows.map(r => ({ label: `${r.project.name} · ${NU(r.product.stock, r.product)} in stock`, run: () => run(r) }))], 'Which project?');
     };
     const name = it.partNumber || it.description || 'Product';
     setChrome({
@@ -2264,18 +2387,18 @@
     const recent = it.rows.flatMap(r => r.moves.map(m => ({ m, r })))
       .sort((a, b) => b.m.at.localeCompare(a.m.at) || b.m.createdAt.localeCompare(a.m.createdAt));
     const frag = h(`<div>
-      <div class="prod-title"><h2>${esc(it.partNumber || descs[0] || 'Untitled')}</h2>${(it.partNumber ? descs : descs.slice(1)).map(d => `<p>${esc(d)}</p>`).join('')}</div>
+      <div class="prod-title"><h2>${esc(it.partNumber || descs[0] || 'Untitled')}</h2>${(it.partNumber ? descs : descs.slice(1)).map(d => `<p>${esc(d)}</p>`).join('')}${packTagHtml(it)}</div>
       ${galleryHtml(it.photos)}
       <div class="card stockbox-wrap ${low ? 'is-low' : ''}">
         <div class="stockbox">
           <div><div class="lbl strong">Total in stock${low ? ' <span class="tag low">Low</span>' : ''}</div>
             <div class="low-line">in ${plural(it.rows.length, 'project')} · ${plural(nLoc, 'storage location')}</div></div>
-          <div class="big ${it.total ? '' : 'zero'}">${N(it.total)}</div>
+          <div class="big ${it.total ? '' : 'zero'}">${N(it.total)}<small class="big-u">${esc(uWord(it, it.total))}</small></div>
         </div>
         ${lowRowHtml((() => {
           const set = it.rows.filter(r => r.product.lowStockAt != null);
           if (!set.length) return 'Off';
-          if (it.rows.length === 1) return `At ${set[0].product.lowStockAt} or less`;
+          if (it.rows.length === 1) return `At ${NU(set[0].product.lowStockAt, it)} or less`;
           return `Set in ${set.length} of ${plural(it.rows.length, 'project')}`;
         })())}
       </div>
@@ -2287,16 +2410,16 @@
           <div class="row">
             <div class="proj-icon">${esc((project.name.trim()[0] || '?').toUpperCase())}</div>
             <div class="grow"><div class="t wrap2">${esc(project.name)}</div>
-              ${p.lowStockAt != null ? `<div class="s">Warns at ${N(p.lowStockAt)} or less</div>` : ''}</div>
-            <div class="count ${p.stock ? '' : 'zero'} ${lowP ? 'low' : ''}"><span class="n">${N(p.stock)}</span><span class="l">in stock</span>${lowP ? '<span class="tag low">Low</span>' : ''}</div>
+              ${p.lowStockAt != null ? `<div class="s">Warns at ${esc(NU(p.lowStockAt, p))} or less</div>` : ''}</div>
+            <div class="count ${p.stock ? '' : 'zero'} ${lowP ? 'low' : ''}"><span class="n">${N(p.stock)}</span><span class="l">${esc(uWord(p, p.stock))}</span>${lowP ? '<span class="tag low">Low</span>' : ''}</div>
             ${ICON.chev}
           </div>
-          ${places.length ? placeTableHtml(places) : `<div class="ptable-empty">None in stock in this project.</div>`}
+          ${places.length ? placeTableHtml(places, p) : `<div class="ptable-empty">None in stock in this project.</div>`}
         </a>`;
       }).join('')}</div>
       <h2 class="section">Recent activity</h2>
       ${recent.length ? `<ul class="card hist feed">${recent.slice(0, 5).map(({ m, r }) => `
-        <li data-p="${r.product.id}">${histItemHtml(m, ` · <span class="feed-proj">${esc(r.project.name)}</span>`)}</li>`).join('')}</ul>
+        <li data-p="${r.product.id}">${histItemHtml(m, ` · <span class="feed-proj">${esc(r.project.name)}</span>`, r.product)}</li>`).join('')}</ul>
         <button class="btn wide" data-a="reports">🔎 See all activity</button>`
       : `<div class="card empty" style="padding:24px">No stock changes yet.</div>`}
     </div>`);
@@ -2313,7 +2436,7 @@
       const choices = (dir === 'in' ? projects.slice().sort((x, y) => natCmp(x.name, y.name)) : it.rows.filter(r => r.product.stock > 0).map(r => r.project))
         .map(project => ({ project, product: byProj.get(project.id)?.product || {
           id: null, projectId: project.id, partNumber: ref.partNumber, description: ref.description, barcode: ref.barcode || null,
-          photo: ref.photo || null, morePhotos: ref.morePhotos || [], stock: 0, lowStockAt: null } }));
+          photo: ref.photo || null, morePhotos: ref.morePhotos || [], stock: 0, lowStockAt: null, unit: ref.unit || 'each', perUnit: ref.perUnit ?? null } }));
       if (!choices.length) return;
       const start = choices.find(c => c.project.id === lastProj && (dir === 'in' || c.product.stock > 0))
         || choices.find(c => c.product.id && (dir === 'in' || c.product.stock > 0)) || choices[0];
@@ -2354,15 +2477,15 @@
     const { rows, projects } = await activeStock();
     const key = kind === 'locations' ? 'location' : 'owner';
     const use = {};
-    const u = (n) => use[n] || (use[n] = { projects: new Set(), units: 0 });
+    const u = (n) => use[n] || (use[n] = { projects: new Set(), products: new Set() });
     for (const p of projects) for (const n of p[kind] || []) u(n).projects.add(p.id);
-    for (const r of rows) if (r[key]) { u(r[key]).units += r.qty; u(r[key]).projects.add(r.project.id); }
+    for (const r of rows) if (r[key] && r.qty) { u(r[key]).products.add(r.product.id); u(r[key]).projects.add(r.project.id); }
     return use;
   }
   const usageLine = (kind, x) => {
-    if (!x || (!x.projects.size && !x.units)) return 'Not used in a project yet';
+    if (!x || (!x.projects.size && !x.products.size)) return 'Not used in a project yet';
     const bits = [`Used in ${plural(x.projects.size, 'project')}`];
-    if (x.units) bits.push(kind === 'locations' ? `${plural(x.units, 'unit')} here` : `owns ${plural(x.units, 'unit')}`);
+    if (x.products.size) bits.push(kind === 'locations' ? `${plural(x.products.size, 'product')} here` : `owns ${plural(x.products.size, 'product')}`);
     return bits.join(' · ');
   };
 
@@ -2458,7 +2581,7 @@
       <button class="btn wide" data-a="activity">🔎 Search what they added, removed and moved</button>
       <h2 class="section">Recent activity</h2>
       ${u.moves.length ? `<ul class="card hist feed">${u.moves.slice(0, 10).map(({ m, product, project }) => `
-        <li data-p="${product.id}">${histItemHtml({ ...m, person: '' }, ` · ${esc(productName(product))} <span class="feed-proj">· ${esc(project.name)}</span>`)}</li>`).join('')}</ul>
+        <li data-p="${product.id}">${histItemHtml({ ...m, person: '' }, ` · ${esc(productName(product))} <span class="feed-proj">· ${esc(project.name)}</span>`, product)}</li>`).join('')}</ul>
         ${u.moves.length > 10 ? `<p class="hint">Showing the latest 10 of ${N(u.moves.length)}. Tap Search above to see them all.</p>` : ''}`
       : `<div class="card empty" style="padding:24px">No stock changes by ${esc(name)} yet.</div>`}
     </div>`);
@@ -2533,11 +2656,9 @@
     for (const r of here) { if (!byProj.has(r.project.id)) byProj.set(r.project.id, { project: r.project, rows: [] }); byProj.get(r.project.id).rows.push(r); }
     const groups = [...byProj.values()].sort((a, b) => nameSort(a.project.name, b.project.name));
     for (const g of groups) g.rows.sort((a, b) => nameSort(productName(a.product), productName(b.product)) || nameSort(a[other], b[other]));
-    const units = here.reduce((a, r) => a + r.qty, 0);
     const frag = h(`<div>
       ${onList ? '' : `<div class="card banner">“${esc(name)}” is not on the ${word} list any more. Stock recorded with it is shown below.</div>`}
-      <div class="card stat-row"><div><b>${N(units)}</b><span>${isLoc ? 'units stored here' : 'units owned'}</span></div>
-        <div><b>${new Set(here.map(r => r.product.id)).size}</b><span>products</span></div>
+      <div class="card stat-row"><div><b>${new Set(here.map(r => r.product.id)).size}</b><span>${isLoc ? 'products stored here' : 'products owned'}</span></div>
         <div><b>${usedIn.length}</b><span>${usedIn.length === 1 ? 'project' : 'projects'}</span></div></div>
       ${isLoc ? `<h2 class="section">Photos</h2>
         ${photos.length ? `<div class="photo-grid">${photos.map((p, i) => `
@@ -2555,7 +2676,7 @@
             ${r.product.photo ? `<img class="thumb" alt="" src="${blobUrl(r.product.photo)}">` : `<div class="thumb">${ICON.box}</div>`}
             <div class="grow"><div class="t">${esc(r.product.partNumber || '—')}</div><div class="s">${esc(r.product.description)}</div>
               <div class="s">${isLoc ? 'Product Owner' : 'Storage Location'}: ${nameHtml(r[other])}</div></div>
-            <div class="count"><span class="n">${N(r.qty)}</span><span class="l">${isLoc ? 'here' : 'owned'}</span></div>
+            <div class="count"><span class="n">${N(r.qty)}</span><span class="l">${esc(uWord(r.product, r.qty))}</span></div>
           </a>`).join('')}</div>`).join('')
       : `<div class="card banner">Nothing in stock ${isLoc ? 'here' : `for ${esc(name)}`} right now.</div>`}
       ${usedIn.length ? `<p class="desc used-in">Used in: ${usedIn.map(p => `<a href="#/p/${p.id}">${esc(p.name)}</a>`).join(', ')}</p>` : ''}
@@ -2873,7 +2994,7 @@
       app: BACKUP_APP, format: BACKUP_FORMAT, version: APP_VERSION, build: APP_BUILD, createdAt,
       counts: countsOf(data), data: {
         projects: data.projects, products, movements: data.movements, people: data.people,
-        locations: data.locations, owners: data.owners, locPhotos,
+        locations: data.locations, owners: data.owners, locPhotos, units: data.units,
       },
     };
     const file = new File([JSON.stringify(out)], `inventory-backup-${toDateInput()}.json`, { type: 'application/json' });
@@ -2942,7 +3063,7 @@
     try { obj = JSON.parse(await file.text()); } catch { throw new Error("This isn't a Simple Inventory backup file."); }
     if (!obj || obj.app !== BACKUP_APP || !obj.data) throw new Error("This isn't a Simple Inventory backup file.");
     if (obj.format > BACKUP_FORMAT || obj.build > APP_BUILD) throw new Error(`This backup was made by a newer version (${obj.version} build ${obj.build}). Update the app first: close it fully and open it again.`);
-    const { projects, products, movements, people, locations, owners, locPhotos } = obj.data;
+    const { projects, products, movements, people, locations, owners, locPhotos, units } = obj.data;
     const ok = Array.isArray(projects) && Array.isArray(products) && Array.isArray(movements)
       && projects.every(p => p && p.id && typeof p.name === 'string')
       && products.every(p => p && p.id && p.projectId)
@@ -2955,6 +3076,7 @@
       movements,
     };
     if (Array.isArray(people)) data.people = people.filter(n => typeof n === 'string');
+    if (Array.isArray(units)) data.units = units.filter(n => typeof n === 'string');   // 1.33: added units
     // 1.10: app-wide storage locations and product owners, and location photos
     if (Array.isArray(locations)) data.locations = locations.filter(n => typeof n === 'string');
     if (Array.isArray(owners)) data.owners = owners.filter(n => typeof n === 'string');
@@ -3036,7 +3158,7 @@
         <label class="card row check-row">
           <input type="checkbox" class="check" value="${esc(p.id)}">
           <div class="grow"><div class="t">${esc(p.name)}${p.archivedAt ? ' <span class="tag">archived</span>' : ''}</div>
-            <div class="s">${plural(p.items, 'product')} · ${plural(p.units, 'unit')} in stock</div></div>
+            <div class="s">${plural(p.items, 'product')}</div></div>
         </label>`).join('')}</div>
       <div class="del-bar"><button class="btn out wide" data-a="del" disabled>Delete selected</button></div>
     </div>`);
@@ -3076,7 +3198,7 @@
             <input type="checkbox" class="check" value="${esc(it.id)}">
             ${it.photo ? `<img class="thumb" alt="" src="${blobUrl(it.photo)}">` : `<div class="thumb">${ICON.box}</div>`}
             <div class="grow"><div class="t">${esc(it.partNumber || 'No part number')}</div>
-              <div class="s">${esc(it.description || '')}${it.description ? ' · ' : ''}${N(it.stock)} in stock</div></div>
+              <div class="s">${esc(it.description || '')}${it.description ? ' · ' : ''}${esc(NU(it.stock, it))} in stock</div></div>
           </label>`).join('')}</div>
       </div>`).join('')}
       <div class="del-bar"><button class="btn out wide" data-a="del" disabled>Delete selected</button></div>
@@ -3117,12 +3239,12 @@
     const pName = Object.fromEntries(data.projects.map(p => [p.id, p.name]));
     const entries = data.movements.filter(m => drop.has(m.productId)).length;
     const photos = items.reduce((a, p) => a + productPhotos(p).length, 0);
-    const units = items.reduce((a, p) => a + p.stock, 0);
+    const withStock = items.filter(p => p.stock > 0).length;
     const n = items.length;
     const shown = items.slice(0, 8);
     sheet(`<h3>Delete ${n === 1 ? 'this product' : `these ${n} products`}?</h3>
       <div class="file-list">${shown.map(p => `<div><span class="file-name">${esc(p.partNumber || 'No part number')}</span> · ${esc(pName[p.projectId] || '')}</div>`).join('')}${n > shown.length ? `<div>and ${n - shown.length} more</div>` : ''}</div>
-      <p class="desc warn-box">This deletes ${esc(plural(n, 'product'))} (${esc(plural(units, 'unit'))} in stock), ${N(entries)} History ${entries === 1 ? 'entry' : 'entries'} and ${esc(plural(photos, 'photo'))} from this phone. The projects stay. A safety copy is kept, so you can undo this from Settings › Your data.</p>
+      <p class="desc warn-box">This deletes ${esc(plural(n, 'product'))}${withStock ? ` (${withStock === n ? (n === 1 ? 'it still has' : 'all still have') : `${N(withStock)} still ${withStock === 1 ? 'has' : 'have'}`} stock)` : ''}, ${N(entries)} History ${entries === 1 ? 'entry' : 'entries'} and ${esc(plural(photos, 'photo'))} from this phone. The projects stay. A safety copy is kept, so you can undo this from Settings › Your data.</p>
       <button class="btn wide" data-a="backup">Back up first</button>
       <p class="desc hint">${backupLine()}</p>
       <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn out" data-a="ok">Delete</button></div>`,
@@ -3206,7 +3328,7 @@
   // don't treat it as a formula.
   const csvCell = (v) => {
     if (v == null) return '';
-    if (typeof v === 'number') return String(v);
+    if (typeof v === 'number') return String(DB.q2(v));
     let s = String(v);
     if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -3230,30 +3352,30 @@
     const files = [];
 
     if (which !== 'history') {
-      const rows = [['Project', 'Part number', 'Description', 'Storage Location', 'Product Owner', 'Quantity', 'Product total', 'Low-stock warning at', 'Low']];
+      const rows = [['Project', 'Part number', 'Description', 'Unit', 'Storage Location', 'Product Owner', 'Quantity', 'Product total', 'Low-stock warning at', 'Low', 'How many in one box']];
       for (const p of products) {
         const moves = byProduct[p.id] || [];
         const total = moves.reduce((a, m) => a + m.delta, 0);
         const low = DB.isLow({ ...p, stock: total }) ? 'Yes' : '';
         const buckets = DB.bucketsOf(moves).filter(b => b.qty !== 0);
-        const base = [pName[p.projectId], p.partNumber || '', p.description || ''];
-        const tail = [total, p.lowStockAt ?? '', low];
+        const base = [pName[p.projectId], p.partNumber || '', p.description || '', unitOf(p).one];
+        const tail = [total, p.lowStockAt ?? '', low, unitOf(p).pack ? p.perUnit ?? '' : ''];
         if (!buckets.length) rows.push([...base, '', '', 0, ...tail]);
         for (const b of buckets) rows.push([...base, orName(b.location), orName(b.owner), b.qty, ...tail]);
       }
       files.push(csvFile(`inventory-stock-${tag}-${toDateInput()}.csv`, rows));
     }
     if (which !== 'stock') {
-      const rows = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Product total after', 'Note', 'Edited']];
+      const rows = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Unit', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Product total after', 'Note', 'Edited']];
       const all = [];
       for (const p of products) {
         let run = 0;
-        for (const m of (byProduct[p.id] || []).slice().sort(chrono)) { run += m.delta; all.push({ m, p, after: run }); }
+        for (const m of (byProduct[p.id] || []).slice().sort(chrono)) { run = DB.q2(run + m.delta); all.push({ m, p, after: run }); }
       }
       all.sort((a, b) => chrono(a.m, b.m));
       for (const { m, p, after } of all) {
         const d = new Date(m.at);
-        rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), pName[p.projectId], p.partNumber || '', p.description || '',
+        rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), pName[p.projectId], p.partNumber || '', p.description || '', unitOf(p).one,
           kindWord(m), ...csvMove(m), orName(m.person), after, m.note || '', m.edits?.length ? 'Yes' : '']);
       }
       files.push(csvFile(`inventory-history-${tag}-${toDateInput()}.csv`, rows));
@@ -3598,7 +3720,7 @@
     const onNames = REP_SECTIONS.filter(x => secs[x[0]] && !x[4]).map(x => x[1]);
     const nOff = asOf ? TOP_SECS.filter(k => st.secs[k] && ASOF_OFF.includes(k)).length : 0;
     const monName = (ym, long) => new Date(`${ym}-15T12:00:00`).toLocaleDateString([], { month: long ? 'long' : 'short', ...(r.months[0].slice(0, 4) !== r.months[r.months.length - 1].slice(0, 4) ? { year: '2-digit' } : {}) });
-    const pCell = (p, sub = '') => `<td><div class="rp-pn">${esc(p.partNumber || p.description || 'Untitled')}</div>${p.partNumber && p.description ? `<div class="rp-ds">${esc(p.description)}</div>` : ''}${sub}</td>`;
+    const pCell = (p, sub = '') => `<td><div class="rp-pn">${esc(p.partNumber || p.description || 'Untitled')}</div>${p.partNumber && p.description ? `<div class="rp-ds">${esc(p.description)}</div>` : ''}${unitLineHtml(p)}${sub}</td>`;
     const anyData = t.entries || r.simple.length;
 
     const reorderHtml = () => `<h2 class="section">⚠ Reorder list (${r.reorder.length})</h2>
@@ -3606,6 +3728,8 @@
         <thead><tr><th>Product</th><th class="n">In stock</th><th class="n">Low at</th></tr></thead>
         <tbody>${r.reorder.map(p => `<tr class="tap" data-go="#/i/${p.id}">${pCell(p, many ? `<div class="rp-ds">${esc(r.pName[p.projectId])}</div>` : '')}<td class="n warn">${N(p.stock)}</td><td class="n">${N(p.lowStockAt)}</td></tr>`).join('')}</tbody></table></div>`
         : `<div class="card banner">Nothing ${r.pastDay ? `was running low at the end of ${esc(fmtDay(st.to))}` : 'is running low right now'}.</div>`}`;
+    // 1.33: totals across products mix units (boxes + feet) when the products differ
+    const mixedUnits = new Set([...r.simple.map(o => o.product), ...r.used.map(u => u.product)].map(p => unitOf(p).key)).size > 1;
     const totalsHtml = () => `<h2 class="section">Totals</h2>
       <div class="big3 ${showStock ? '' : 'two'}">
         <div><b class="${t.added ? 'in-txt' : ''}">${plusN(t.added)}</b><span>Added</span></div>
@@ -3613,6 +3737,7 @@
         ${showStock ? `<div><b>${N(t.end)}</b><span>In stock</span></div>` : ''}
       </div>
       ${t.count ? `<div class="rg-extra">Count corrections ${signed(t.count)}</div>` : ''}
+      ${mixedUnits ? `<p class="hint">These add up every product's numbers, whatever its unit (boxes, feet…). See each product below for its own unit.</p>` : ''}
       ${showStock ? '' : `<p class="hint">In stock is left out while a team member is picked, because stock isn't owned by a team member.</p>`}`;
     // 1.18: the Added, Used and In stock columns each have a checkbox
     const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock;
@@ -3629,11 +3754,12 @@
           // so a long list never needs the column titles at the top. Tap a product to open it.
           const goTo = o.copies > 1 || many ? `#/inventory/${encodeURIComponent(invKey(o.product))}` : `#/i/${o.product.id}`;
           const line = (label, val, cls = '') => `<div class="kv"><span>${label}</span><b class="${cls}">${val}</b></div>`;
+          const u = (n) => esc(NU(n, o.product));   // 1.33: "14 boxes"
           const lines = [
-            cA ? line('Added', N(o.added)) : '',
-            cU ? line('Used', N(o.used)) : '',
-            cE ? line('In stock', `${N(o.end)}${o.low && !many ? ' ⚠' : ''}`, o.low && !many ? 'warn' : '') : '',
-            cL ? line('Low at', o.lowAt != null ? N(o.lowAt) : o.levels.length ? 'set in each project' : '–') : '',
+            cA ? line('Added', u(o.added)) : '',
+            cU ? line('Used', u(o.used)) : '',
+            cE ? line('In stock', `${u(o.end)}${o.low && !many ? ' ⚠' : ''}`, o.low && !many ? 'warn' : '') : '',
+            cL ? line('Low at', o.lowAt != null ? u(o.lowAt) : o.levels.length ? 'set in each project' : '–') : '',
             cR ? line('Left before low', leftTxt(o.left), o.left != null && o.left <= 0 ? 'warn' : '') : '',
           ].join('');
           return `<tr class="tap" data-go="${goTo}">${pCell(o.product, sub + (lines ? `<div class="kvs">${lines}</div>` : ''))}</tr>`;
@@ -3653,19 +3779,20 @@
       if (!r.used.length) return `<h2 class="section">Used each month</h2><div class="card banner">Nothing was used in these dates.</div>`;
       const chunks = [];
       for (let i = 0; i < r.months.length; i += 4) chunks.push(r.months.slice(i, i + 4));   // 4 months per table fits a phone
-      const sumM = (ym) => r.used.reduce((a, u) => a + (u.months.get(ym) || 0), 0);
-      const grand = r.used.reduce((a, u) => a + u.total, 0);
+      const sumM = (ym) => N(DB.q2(r.used.reduce((a, u) => a + (u.months.get(ym) || 0), 0)));
+      const grand = N(DB.q2(r.used.reduce((a, u) => a + u.total, 0)));
+      const oneUnit = new Set(r.used.map(u => unitOf(u.product).key)).size === 1;   // 1.33
       return `<h2 class="section">Used each month</h2>${chunks.map((ms, ci) => {
         const last = ci === chunks.length - 1;
         return `<div class="card tcard mtbl"><table class="stbl">
           <thead><tr><th>Product</th>${ms.map(ym => `<th class="n">${esc(monName(ym))}</th>`).join('')}${last ? '<th class="n">Total</th>' : ''}</tr></thead>
           <tbody>${r.used.map(u => `<tr>${pCell(u.product)}${ms.map(ym => `<td class="n ${u.months.get(ym) ? '' : 'zero'}">${N(u.months.get(ym) || 0)}</td>`).join('')}${last ? `<td class="n">${N(u.total)}</td>` : ''}</tr>`).join('')}
-          <tr class="tot"><td>All products</td>${ms.map(ym => `<td class="n">${sumM(ym)}</td>`).join('')}${last ? `<td class="n">${grand}</td>` : ''}</tr></tbody></table></div>`;
+          ${oneUnit && r.used.length > 1 ? `<tr class="tot"><td>All products</td>${ms.map(ym => `<td class="n">${sumM(ym)}</td>`).join('')}${last ? `<td class="n">${grand}</td>` : ''}</tr>` : ''}</tbody></table></div>`;
       }).join('')}`;
     };
     const detailsHtml = () => `
       ${secs.byProd ? `<h2 class="section">By product</h2>
-      ${r.byProd.length ? `<div class="list">${r.byProd.map(([p, a]) => groupHtml(prodName(p), a, { showStock, sub: many ? esc(r.pName[p.projectId]) : '', last: true })).join('')}</div>` : `<div class="card banner">No products in these dates.</div>`}` : ''}
+      ${r.byProd.length ? `<div class="list">${r.byProd.map(([p, a]) => groupHtml(prodName(p), a, { showStock, sub: [many ? esc(r.pName[p.projectId]) : '', `Unit: ${esc(unitOf(p).name)}${packText(p) ? ` (of ${N(p.perUnit)})` : ''}`].filter(Boolean).join(' · '), last: true })).join('')}</div>` : `<div class="card banner">No products in these dates.</div>`}` : ''}
 
       ${secs.byLoc ? `<h2 class="section">By storage location</h2>
       ${r.byLoc.length ? `<div class="list">${r.byLoc.map(([n, a]) => groupHtml(nameHtml(n), a, { showStock, split: true })).join('')}</div>` : `<div class="card banner">Nothing in these dates.</div>`}` : ''}
@@ -3688,7 +3815,7 @@
         return `<li>
           ${badgeHtml(m)}
           <div style="flex:1;min-width:0">
-            <div class="what">${entryWhat(m)} · ${esc(productName(p))}</div>
+            <div class="what">${entryWhat(m, p)} · ${esc(productName(p))}</div>
             <div class="when">${esc(fmtWhen(m.at, m.dateOnly))}${many ? ` · ${esc(r.pName[m.projectId])}` : ''}</div>
             <div class="where">${entryPlaceHtml(m)}</div>
             <div class="who">By ${nameHtml(m.person)}</div>
@@ -4002,7 +4129,9 @@
       const cols = ACT_KINDS.filter(k => st.kinds[k[0]] && r.rows.some(x => x.n[k[0]]));
       const flow = cols.filter(k => k[0] !== 'count');
       const sameWay = flow.length > 1 && flow.every(k => ['out', 'moveOut'].includes(k[0])) || flow.length > 1 && flow.every(k => ['in', 'moveIn'].includes(k[0]));
-      const units = r.rows.reduce((a, x) => a + flow.reduce((b, k) => b + x.n[k[0]], 0), 0);
+      const units = DB.q2(r.rows.reduce((a, x) => a + flow.reduce((b, k) => b + x.n[k[0]], 0), 0));
+      // 1.33: totals across products only add up when they share one unit
+      const oneUnit = new Set(r.rows.map(x => unitOf(x.product).key)).size === 1 ? r.rows[0]?.product : null;
       // the total line follows the columns that have numbers: all taken out, or all brought in
       const oneWay = flow.length === 1 || sameWay;
       const outWay = flow.length && flow.every(k => ['out', 'moveOut'].includes(k[0]));
@@ -4032,7 +4161,7 @@
               .filter(([k]) => k !== st.period).map(([k, l]) => `<button type="button" class="chip" data-period="${k}">${l}</button>`).join('')}</div>` : ''}
           </div>`
         : `<div class="card stat-row act-sum">
-            ${oneWay ? `<div><b class="${outWay ? 'out-txt' : inWay ? 'in-txt' : ''}">${N(units)}</b><span>${outWay ? 'units taken' : 'units in'}</span></div>` : ''}
+            ${oneWay && oneUnit ? `<div><b class="${outWay ? 'out-txt' : inWay ? 'in-txt' : ''}">${N(units)}</b><span>${esc(uWord(oneUnit, units))} ${outWay ? 'taken' : 'in'}</span></div>` : ''}
             <div><b>${r.rows.length}</b><span>${r.rows.length === 1 ? 'product' : 'products'}</span></div>
             <div><b>${r.found.length}</b><span>${r.found.length === 1 ? 'entry' : 'entries'}</span></div>
           </div>
@@ -4041,14 +4170,15 @@
             <thead><tr><th>Product</th>${cols.map(k => `<th class="n">${head[k[0]]}</th>`).join('')}${sameWay ? '<th class="n">Total</th>' : ''}</tr></thead>
             <tbody>${r.rows.map(x => `<tr><td><div class="rp-pn">${esc(x.product.partNumber || x.product.description || 'Untitled')}</div>
                 ${x.product.partNumber && x.product.description ? `<div class="rp-ds">${esc(x.product.description)}</div>` : ''}
+                ${unitLineHtml(x.product)}
                 ${many && x.projects.size ? `<div class="rp-ds">${[...x.projects].sort((a, b) => nat(a[0], b[0])).map(([n, q]) => `${esc(n)}${x.projects.size > 1 && oneWay ? ` ${q}` : ''}`).join(' · ')}</div>` : ''}</td>
                 ${cols.map(k => `<td class="n ${x.n[k[0]] ? '' : 'zero'}">${k[0] === 'count' && x.n.count ? signed(x.n.count) : N(x.n[k[0]])}</td>`).join('')}
-                ${sameWay ? `<td class="n"><b>${flow.reduce((b, k) => b + x.n[k[0]], 0)}</b></td>` : ''}</tr>`).join('')}
-              ${r.rows.length > 1 ? `<tr class="tot"><td>All products</td>${cols.map(k => { const s = r.rows.reduce((a, x) => a + x.n[k[0]], 0); return `<td class="n">${k[0] === 'count' && s ? signed(s) : N(s)}</td>`; }).join('')}${sameWay ? `<td class="n">${units}</td>` : ''}</tr>` : ''}
+                ${sameWay ? `<td class="n"><b>${N(DB.q2(flow.reduce((b, k) => b + x.n[k[0]], 0)))}</b></td>` : ''}</tr>`).join('')}
+              ${r.rows.length > 1 && oneUnit ? `<tr class="tot"><td>All products</td>${cols.map(k => { const s = DB.q2(r.rows.reduce((a, x) => a + x.n[k[0]], 0)); return `<td class="n">${k[0] === 'count' && s ? signed(s) : N(s)}</td>`; }).join('')}${sameWay ? `<td class="n">${N(units)}</td>` : ''}</tr>` : ''}
             </tbody></table></div>
           <h2 class="section">Entries (${r.found.length})</h2>
           <ul class="card hist act-list">${days.map(dd => `<li class="act-day">${esc(dayName(dd.d))}</li>${dd.items.map(({ m, p }) => `
-            <li data-p="${esc(p.id)}">${histItemHtml(m, ` · ${esc(productName(p))}`).replace(/<div class="when">[^<]*<\/div>/, `<div class="when">${m.dateOnly ? '' : `${esc(new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} · `}${esc(r.pName[m.projectId])}</div>`)}</li>`).join('')}`).join('')}</ul>
+            <li data-p="${esc(p.id)}">${histItemHtml(m, ` · ${esc(productName(p))}`, p).replace(/<div class="when">[^<]*<\/div>/, `<div class="when">${m.dateOnly ? '' : `${esc(new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} · `}${esc(r.pName[m.projectId])}</div>`)}</li>`).join('')}`).join('')}</ul>
           <p class="hint no-print">Tap an entry to open the product.</p>`}
         <button class="btn primary wide no-print" data-a="preview" style="margin-top:14px">Preview</button>
         <div class="actions no-print">
@@ -4070,13 +4200,13 @@
     const shareCsv = () => {
       if (!r.found.length) return toast('Nothing to share: no entries match.');
       const rows = [[info.title, info.projLabel, info.dateLbl, ...info.bits], [], ['By product'],
-        ['Part number', 'Description', ...(!st.proj ? ['Projects'] : []), ...info.cols.map(k => k[2]), ...(info.sameWay ? ['Total'] : [])]];
-      for (const x of r.rows) rows.push([x.product.partNumber || '', x.product.description || '', ...(!st.proj ? [[...x.projects].map(([n, q]) => `${n}: ${q}`).join('; ')] : []),
+        ['Part number', 'Description', 'Unit', ...(!st.proj ? ['Projects'] : []), ...info.cols.map(k => k[2]), ...(info.sameWay ? ['Total'] : [])]];
+      for (const x of r.rows) rows.push([x.product.partNumber || '', x.product.description || '', unitOf(x.product).one, ...(!st.proj ? [[...x.projects].map(([n, q]) => `${n}: ${q}`).join('; ')] : []),
         ...info.cols.map(k => x.n[k[0]]), ...(info.sameWay ? [info.cols.filter(k => k[0] !== 'count').reduce((b, k) => b + x.n[k[0]], 0)] : [])]);
-      rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']);
+      rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Unit', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']);
       for (const { m, p } of r.found) {
         const d = new Date(m.at);
-        rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),
+        rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', unitOf(p).one, kindWord(m),
           ...csvMove(m), orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
       }
       const files = [csvFile(`${fileBase()}.csv`, rows)];
@@ -4119,12 +4249,13 @@
   /** 1.17: the spreadsheet has the same sections as the report on screen, in the same order. */
   function reportCsvFiles(r, st, base, projLabel, filterBits, repTitle, dateLbl = `${st.from} to ${st.to}`) {
     const secs = st.secs, many = !st.proj, showStock = st.who === ALL;
-    const pn = (p) => p.partNumber || '', ds = (p) => p.description || '';
+    // 1.33: every product row has a Unit column after Description
+    const pn = (p) => p.partNumber || '', ds = (p) => p.description || '', un = (p) => unitOf(p).one;
     const sum = [[repTitle, projLabel, dateLbl, ...filterBits]];
     const anyData = r.total.entries || r.simple.length;
     if (secs.reorder) {
-      sum.push([], [r.pastDay ? `Reorder list (low at the end of ${st.to})` : 'Reorder list (low right now)'], ['Part number', 'Description', ...(many ? ['Project'] : []), 'In stock', 'Low at']);
-      for (const p of r.reorder) sum.push([pn(p), ds(p), ...(many ? [r.pName[p.projectId]] : []), p.stock, p.lowStockAt]);
+      sum.push([], [r.pastDay ? `Reorder list (low at the end of ${st.to})` : 'Reorder list (low right now)'], ['Part number', 'Description', 'Unit', ...(many ? ['Project'] : []), 'In stock', 'Low at']);
+      for (const p of r.reorder) sum.push([pn(p), ds(p), un(p), ...(many ? [r.pName[p.projectId]] : []), p.stock, p.lowStockAt]);
     }
     if (anyData && secs.totals) {
       sum.push([], ['Totals'], ['Added', 'Used', ...(showStock ? ['In stock'] : []), 'Count corrections']);
@@ -4132,32 +4263,32 @@
     }
     if (anyData && secs.stock) {
       const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock, cL = secs.colLow, cR = secs.colLeft && showStock, cP = many && (cE || cL || cR);
-      sum.push([], ['Stock on hand'], ['Part number', 'Description', ...(cA ? ['Added'] : []), ...(cU ? ['Used'] : []), ...(cE ? ['In stock', 'Low'] : []), ...(cL ? ['Low at'] : []), ...(cR ? ['Left before low'] : []), ...(cP ? ['Projects'] : []), ...(secs.locs ? ['Storage locations'] : [])]);
-      for (const o of r.simple) sum.push([pn(o.product), ds(o.product), ...(cA ? [o.added] : []), ...(cU ? [o.used] : []), ...(cE ? [o.end, o.low ? 'Yes' : ''] : []),
+      sum.push([], ['Stock on hand'], ['Part number', 'Description', 'Unit', ...(cA ? ['Added'] : []), ...(cU ? ['Used'] : []), ...(cE ? ['In stock', 'Low'] : []), ...(cL ? ['Low at'] : []), ...(cR ? ['Left before low'] : []), ...(cP ? ['Projects'] : []), ...(secs.locs ? ['Storage locations'] : [])]);
+      for (const o of r.simple) sum.push([pn(o.product), ds(o.product), un(o.product), ...(cA ? [o.added] : []), ...(cU ? [o.used] : []), ...(cE ? [o.end, o.low ? 'Yes' : ''] : []),
         ...(cL ? [o.lowAt != null ? o.lowAt : o.levels.length ? 'By project' : ''] : []), ...(cR ? [o.left ?? ''] : []),
         ...(cP ? [o.projects.map(([n, q, lo, lv]) => `${n}: ${q}${(cL || cR) && lv != null ? ` (low at ${lv})` : ''}${lo ? ' (low)' : ''}`).join('; ')] : []),
         ...(secs.locs ? [[...o.places].map(([l, q]) => `${orName(l)}: ${q}`).join('; ')] : [])]);
     }
     if (anyData && secs.monthly) {
-      sum.push([], ['Used each month'], ['Part number', 'Description', ...r.months, 'Total']);
-      for (const u of r.used) sum.push([pn(u.product), ds(u.product), ...r.months.map(ym => u.months.get(ym) || 0), u.total]);
-      sum.push(['All products', '', ...r.months.map(ym => r.used.reduce((a, u) => a + (u.months.get(ym) || 0), 0)), r.used.reduce((a, u) => a + u.total, 0)]);
+      sum.push([], ['Used each month'], ['Part number', 'Description', 'Unit', ...r.months, 'Total']);
+      for (const u of r.used) sum.push([pn(u.product), ds(u.product), un(u.product), ...r.months.map(ym => u.months.get(ym) || 0), u.total]);
+      if (new Set(r.used.map(u => un(u.product))).size === 1) sum.push(['All products', '', '', ...r.months.map(ym => r.used.reduce((a, u) => a + (u.months.get(ym) || 0), 0)), r.used.reduce((a, u) => a + u.total, 0)]);
     }
-    const head = ['Name', 'Project', 'Start', 'Added', 'Used', 'Count corrections', 'Moved in', 'Moved out', 'End', 'Entries', 'Last used'];
-    const row = (name, proj, a, stock = showStock) => [name, proj, stock ? a.start : '', a.added, a.used, a.count, a.movedIn, a.movedOut,
+    const head = ['Name', 'Project', 'Unit', 'Start', 'Added', 'Used', 'Count corrections', 'Moved in', 'Moved out', 'End', 'Entries', 'Last used'];
+    const row = (name, proj, a, stock = showStock, unit = '') => [name, proj, unit, stock ? a.start : '', a.added, a.used, a.count, a.movedIn, a.movedOut,
       stock ? a.end : '', a.entries, a.lastUsed ? toDateInput(new Date(a.lastUsed.at)) : ''];
     const group = (on, title, rows) => { if (anyData && on) sum.push([], [title], head, ...rows); };
-    group(secs.byProd, 'By product', r.byProd.map(([p, a]) => row([pn(p), ds(p)].filter(Boolean).join(' · ') || 'Untitled', r.pName[p.projectId], a)));
+    group(secs.byProd, 'By product', r.byProd.map(([p, a]) => row([pn(p), ds(p)].filter(Boolean).join(' · ') || 'Untitled', r.pName[p.projectId], a, showStock, un(p))));
     group(secs.byLoc, 'By storage location', r.byLoc.map(([n, a]) => row(orName(n), '', a)));
     group(secs.byOwn, 'By product owner', r.byOwn.map(([n, a]) => row(orName(n), '', a)));
     group(secs.byWho, 'By team member', r.byWho.map(([n, a]) => row(orName(n), '', a, false)));
     group(secs.byNote, 'By note', r.byNote.map(([n, a]) => row(n, '', a, false)));
     const files = [csvFile(`${base}.csv`, sum)];
     if (secs.entries) {
-      const ent = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']];
+      const ent = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Unit', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']];
       for (const m of r.entries.slice().reverse()) {
         const p = r.pById[m.productId], d = new Date(m.at);
-        ent.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', kindWord(m),
+        ent.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), r.pName[m.projectId], p.partNumber || '', p.description || '', unitOf(p).one, kindWord(m),
           ...csvMove(m), orName(m.person), m.note || '', m.edits?.length ? 'Yes' : '']);
       }
       files.push(csvFile(`${base} - entries.csv`, ent));
@@ -4375,7 +4506,7 @@
         `Open a project and tap <b>⋮</b> for: <b>Reports</b> (with this project picked), <b>Product owners for this project</b>, <b>Storage locations and product owners</b> (opens the Lists tab), <b>Export to spreadsheet (CSV)</b>, <b>Rename project</b>, <b>Archive project (finished)</b> and <b>Delete project</b>.`]],
       ['Finished projects (archive)', [
         `When a job is done, open the project, tap <b>⋮</b> › <b>Archive project (finished)</b>, then <b>Archive</b>.`,
-        `Stock still there? The app tells you how many units are left. Move them to your next job first: open each product, tap <b>⇄ Move</b> and pick the <b>Project</b> under Move to.`,
+        `Stock still there? The app tells you how many products still have stock. Move them to your next job first: open each product, tap <b>⇄ Move</b> and pick the <b>Project</b> under Move to.`,
         `When the last unit leaves a project, the app asks if you want to archive it. Tap <b>Not now</b> to keep it.`,
         `An archived project is hidden from Projects, the Inventory tab, the Add inventory and Move project lists, low-stock counts and the Lists tab totals. Nothing is deleted.`,
         `<b>See them:</b> at the bottom of the Projects tab, tap <b>Archived projects</b>. An archived project is look-only.`,
@@ -4387,13 +4518,22 @@
         `From the Inventory tab, pick the <b>Project</b> first.`,
         `Fill in the product with <b>Scan barcode</b>, <b>Read model number</b> or <b>Type it in</b>, best first (see <b>Barcodes and labels</b>).`,
         `Tap the photo box to take a picture.`,
-        `Check the model/part number and description, then enter the quantity, team member, storage location, product owner and, if you like, a low-stock warning.`,
+        `Check the model/part number and description, pick the <b>Unit</b> (see <b>Units</b>), then enter the quantity, team member, storage location, product owner and, if you like, a low-stock warning.`,
         `<b>Date</b> is today. If you're catching up on a delivery from an earlier day, pick that day instead.`,
         `<b>Note</b> is optional, like a PO or delivery number. Tap a <b>Recent note</b> to use it again. Left empty, History says <b>Initial stock</b>.`,
         `Tap <b>Add inventory</b>.`,
         `<b>Already in this project?</b> Tap <b>+ Add stock to it</b> so it isn't listed twice.`,
         `<b>In another project?</b> Tap <b>Use its description and photos</b> to fill them in.`,
         `<b>If the app gets closed:</b> the form saves as you type. Open it again (or tap <b>Open it</b> on the message that pops up) and it is filled back in, photos included. Tap <b>Start over</b> to clear it.`]],
+      ['Units (each, box, feet…)', [
+        `Every product is counted in one unit. Pick it in the <b>Unit</b> dropdown on <b>Add inventory</b>: Each, Feet, Meters, Box, Bag or Spool. New products start as <b>Each</b>.`,
+        `<b>Need another unit?</b> Pick <b>+ Add a new unit…</b> and type its name, like Roll or Case. It stays in the dropdown for next time.`,
+        `<b>Feet, meters and units you add</b> can have decimals, like 12.5. Each, Box, Bag and Spool are whole numbers.`,
+        `<b>Box:</b> fill in <b>How many in one box?</b> if you like. The product shows <b>Box of 100</b> as a reminder. Counts stay in boxes.`,
+        `The unit shows next to every number: lists, product pages, Add, Remove and Move, History, Reports and the spreadsheets (in a <b>Unit</b> column).`,
+        `A part number has the same unit in every project. A part number already in another project brings its unit with it.`,
+        `<b>Change it:</b> on the product page tap <b>⋮</b> › <b>Edit product and photos</b>. The numbers stay the same, only what they count changes, in every project.`,
+        `Because boxes, feet and rolls don't add up, lists show how many products, not a total of everything. Report totals add every product's numbers and say so when the units are mixed.`]],
       ['Barcodes and labels', [
         `<b>Scan barcode:</b> point the camera at the barcode or QR code. The phone buzzes when it reads it.`,
         `The number under a store barcode isn't the model number, so the app saves the barcode with the product.`,
@@ -4565,13 +4705,12 @@
   /** Asks, then archives. Warns when stock is still in the project. */
   async function archiveProject(project, { offered = false } = {}) {
     const products = await DB.listProducts(project.id);
-    const units = products.reduce((a, p) => a + p.stock, 0);
     const withStock = products.filter(p => p.stock > 0).length;
     const ok = await new Promise((resolve) => {
       sheet(`<h3>${offered ? `All stock in ${esc(project.name)} is used up` : `Archive ${esc(project.name)}?`}</h3>
         <p class="desc">${offered ? 'Is this project finished? Archiving hides it from Projects, the Inventory tab and the project lists. Its History stays for Reports. You can unarchive it any time.'
           : 'It will be hidden from Projects, the Inventory tab, the Add inventory and Move pickers, and low-stock counts. Its products and History stay, and it still shows in Reports and Find activity. You can unarchive it any time.'}</p>
-        ${units ? `<div class="card banner arch-warn"><b>${plural(units, 'unit')} ${units === 1 ? 'is' : 'are'} still in stock here</b> (${plural(withStock, 'product')}). To keep using ${units === 1 ? 'it' : 'them'}, move ${units === 1 ? 'it' : 'them'} to another project first (product page › Move › Project).</div>` : ''}
+        ${withStock ? `<div class="card banner arch-warn"><b>${plural(withStock, 'product')} still ${withStock === 1 ? 'has' : 'have'} stock here.</b> To keep using ${withStock === 1 ? 'it' : 'them'}, move ${withStock === 1 ? 'it' : 'them'} to another project first (product page › Move › Project).</div>` : ''}
         <div class="actions"><button class="btn" data-a="no">${offered ? 'Not now' : 'Cancel'}</button><button class="btn primary" data-a="ok">Archive</button></div>`,
         (el, close) => {
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(false); };
@@ -4615,7 +4754,7 @@
           <a class="card row" href="#/p/${p.id}">
             <div class="proj-icon arch">${esc((p.name.trim()[0] || '?').toUpperCase())}</div>
             <div class="grow"><div class="t wrap2">${esc(p.name)}</div>
-              <div class="s">${plural(p.items, 'product')} · ${plural(p.units, 'unit')} in stock<br>Archived ${esc(archDay(p.archivedAt))}</div></div>
+              <div class="s">${plural(p.items, 'product')}<br>Archived ${esc(archDay(p.archivedAt))}</div></div>
             ${ICON.chev}
           </a>`).join('')}</div>`
         : `<div class="empty">${ICON.box}<b>No archived projects</b>Archive a finished project from its ⋮ menu.</div>`}

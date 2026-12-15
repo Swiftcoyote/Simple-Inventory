@@ -4,6 +4,19 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.33', build: 36, date: '2026-12-15',
+    title: 'Units: each, feet, meters, box, bag, spool',
+    changes: [
+      'Every product now has a Unit. Pick it in the new Unit dropdown on Add inventory: Each, Feet, Meters, Box, Bag or Spool. Products you already have are Each.',
+      'Need another unit? Pick + Add a new unit… and type it, like Roll or Case. It stays in the dropdown.',
+      'Feet, meters and units you add can have decimals, like 12.5 ft.',
+      'Box has an optional How many in one box? The product then shows Box of 100 as a reminder. Counts stay in boxes.',
+      'The unit shows next to the numbers: lists (14 boxes, 630 ft), product pages, the low-stock line, History (Added 4 boxes), Add, Remove, Move and Correct count, Reports, and a new Unit column in the spreadsheets.',
+      'A part number has the same unit in every project. To change it, use ⋮ › Edit product and photos.',
+      'Totals like "686 units" are gone from lists, because boxes and feet don\'t add up. Lists show how many products instead.',
+    ],
+  },
+  {
     version: '1.32', build: 35, date: '2026-12-15',
     title: 'All button for Remove and Move',
     changes: [
