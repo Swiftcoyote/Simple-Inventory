@@ -239,12 +239,35 @@
 
   const dateHtml = (v, today) => `<label class="field"><span>Date</span>
     <input class="input" name="date" type="date" value="${v}" max="${today}" required></label>`;
-  const qtyHtml = (label, v, min = 1) => `<label class="field"><span>${label}</span>
+  // 1.32: withAll adds an "All" button that fills in everything at the "Take from" place.
+  const qtyHtml = (label, v, min = 1, withAll = false) => `<label class="field"><span>${label}</span>
     <div class="stepper">
       <button type="button" class="qbtn minus" data-s="-1" aria-label="One less">−</button>
       <input class="input" name="qty" type="number" inputmode="numeric" min="${min}" step="1" value="${v}" required>
       <button type="button" class="qbtn plus" data-s="1" aria-label="One more">+</button>
+      ${withAll ? `<button type="button" class="qbtn all" data-a="all" disabled aria-label="All of it"><span>All</span><small>–</small></button>` : ''}
     </div></label>`;
+  /** 1.32: wires the All button. avail() is how many are at the chosen "Take from" place
+   *  (null when none is chosen). While "All" is on, picking another place follows it.
+   *  Returns refresh(), to call when the place changes. */
+  function wireAll(el, f, avail, onQty) {
+    const b = el.querySelector('[data-a=all]');
+    if (!b) return () => {};
+    const q = f.elements.qty;
+    let following = false;
+    const paint = () => {
+      const a = avail();
+      b.disabled = !(a > 0);
+      b.querySelector('small').textContent = a > 0 ? N(a) : '–';
+      const on = a > 0 && parseInt(q.value, 10) === a;
+      b.classList.toggle('on', on);
+      return a;
+    };
+    b.onclick = () => { const a = avail(); if (!(a > 0)) return; q.value = a; following = true; onQty(); paint(); navigator.vibrate?.(15); };
+    q.addEventListener('input', () => { following = false; paint(); });
+    el.querySelectorAll('[data-s]').forEach(x => x.addEventListener('click', () => { following = false; paint(); }));
+    return () => { const a = avail(); if (following && a > 0) { q.value = a; onQty(); } paint(); };
+  }
   const noteHtml = (v, ph) => `<label class="field"><span>Note (optional)</span>
     <input class="input" name="note" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" enterkeyhint="done"></label>
     <div class="chips" hidden></div>`;
@@ -357,7 +380,7 @@
           ${personHtml(people, entry)}
           ${isOut ? fromHtml(sources, startFrom)
             : locPick(project, startLoc) + ownPick(project, startOwner)}
-          ${qtyHtml(`Quantity ${isOut ? 'removed' : 'added'}`, startQty)}
+          ${qtyHtml(`Quantity ${isOut ? 'removed' : 'added'}`, startQty, 1, isOut && !isCount)}
           <div class="preview" aria-live="polite"></div>
           ${noteHtml(entry?.note, isOut ? 'e.g. 10 for sections 15A' : 'e.g. delivery from supplier, PO 5521')}
           ${entry || isOut ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
@@ -384,7 +407,7 @@
             if (pl && pl.location != null && pl.owner != null) {
               const here = qtyAt(base, pl.location, pl.owner);
               const hereAfter = here + (isOut ? -n : n);
-              html += `${esc(placeLabel(pl.location, pl.owner))}: <b>${here}</b> → <b class="${hereAfter < 0 ? 'bad' : ''}">${hereAfter}</b><br>`;
+              html += `${esc(placeLabel(pl.location, pl.owner))}: <b>${N(here)}</b> → <b class="${hereAfter < 0 ? 'bad' : ''}">${N(hereAfter)}</b>${isOut && here > 0 && hereAfter === 0 ? ' <span class="muted">(empty)</span>' : ''}<br>`;
             }
             html += `Total ${entry ? 'now' : 'in stock'} <b>${N(product.stock)}</b> → <b class="${totalAfter < 0 ? 'bad' : ''}">${N(totalAfter)}</b> after`;
             preview.innerHTML = html;
@@ -400,9 +423,11 @@
           applyVals(f, keep);
           const qty = wireCommon(el, f, notes, draw);
           wirePicks(el, draw);
-          if (f.elements.from) f.elements.from.onchange = draw;
+          const allRefresh = wireAll(el, f, () => { const pl = isOut ? place() : null; return pl ? qtyAt(base, pl.location, pl.owner) : null; }, draw);
+          if (f.elements.from) f.elements.from.onchange = () => { allRefresh(); draw(); };
           if (f.elements.lowStockAt) f.elements.lowStockAt.oninput = draw;
           wireProjChoice(f, choices, close, resolve, (p, o) => movementSheet(p, dir, null, o));
+          allRefresh();
           draw();
           const linkBtn = el.querySelector('[data-a=linkbc]');
           if (linkBtn) linkBtn.onclick = () => scanCode(async (v) => {
@@ -501,7 +526,7 @@
             <div class="to-picks">${toPicks(targets[0], entry ? (xEdit ? entry.peerLocation || '' : entry.toLocation || '') : null,
               entry ? (xEdit ? entry.peerOwner || '' : entry.toOwner || '') : null)}</div>
           </div>
-          ${qtyHtml('Quantity moved', entry ? mvQty(entry) : 1)}
+          ${qtyHtml('Quantity moved', entry ? mvQty(entry) : 1, 1, true)}
           <div class="preview" aria-live="polite"></div>
           ${noteHtml(entry?.note, 'e.g. loaded on truck for site')}
           <div class="actions">
@@ -534,7 +559,7 @@
               lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(tTot + n)}</b>`);
               if (l != null && o != null) { const q = qtyAt(t.base, l, o); lines.push(`<span class="pv-sub">${esc(placeLabel(l, o))}: ${N(q)} → ${N(q + n)}</span>`); }
             } else {
-              if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(fr.qty - n)}</b>`);
+              if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(fr.qty - n)}</b>${fr.qty > 0 && fr.qty === n ? ' <span class="muted">(empty)</span>' : ''}`);
               if (l != null && o != null) { const q = qtyAt(base, l, o); lines.push(`${esc(placeLabel(l, o))}: <b>${N(q)}</b> → <b>${N(q + n)}</b>`); }
               lines.push(`Total stays <b>${N(product.stock)}</b>`);
             }
@@ -552,14 +577,16 @@
             if (o == null) followOwner();
             draw();
           };
-          f.elements.from.onchange = () => { followOwner(); draw(); };
           applyVals(f, keep);
           const qty = wireCommon(el, f, notes, draw);
+          const allRefresh = wireAll(el, f, () => from()?.qty ?? null, draw);
+          f.elements.from.onchange = () => { followOwner(); allRefresh(); draw(); };
           wireTo(el);
           wireProjChoice(f, choices, close, resolve, (p, o) => moveSheet(p, null, o));
           if (f.elements.toProj && !xEdit) f.elements.toProj.onchange = setTarget;
           if (xEdit) setTarget();
           if (startFrom == null && sources.length === 1) f.elements.from.onchange();
+          allRefresh();
           draw();
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(null); };
           f.onsubmit = (e) => {
