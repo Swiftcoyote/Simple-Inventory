@@ -4,6 +4,19 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.34', build: 37, date: '2026-12-15',
+    title: 'Count everything in a storage location',
+    changes: [
+      'Open a storage location (Lists › Storage Locations) and tap the new ✓ Count everything here. Or use ⋮ › Count a storage location on the Inventory tab.',
+      'Every product recorded there shows up, from all your projects, with its Recorded number.',
+      'Tap ✓ Matches when it is right, or type the real number and tap ✓ Use. Cards turn green when they match and orange when they are different.',
+      'A bar at the top shows how many you have checked. Leave halfway and your count is kept: the button then says Continue counting.',
+      'Found something here that the app says is somewhere else? Tap + Found something else here.',
+      'Review and save shows only the changes. Each one is saved as a Count correction in History. Products you didn\'t check are not changed.',
+      'The location page shows when it was last counted, by whom, and how many were corrected.',
+    ],
+  },
+  {
     version: '1.33', build: 36, date: '2026-12-15',
     title: 'Units: each, feet, meters, box, bag, spool',
     changes: [

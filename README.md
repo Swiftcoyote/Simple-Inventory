@@ -61,6 +61,11 @@ A phone-first inventory tracker that works offline and installs to your home scr
   stock before → after and note. Tap an entry to edit its date, quantity or note
   (stock adjusts; the old values are kept in the entry's `edits`) or to delete it (stock is reversed).
 - **Correct stock count** (⋮ menu on a product) sets the count at one location + owner and records the difference as a "count" entry.
+- **Count a storage location** (1.34, `#/count/<location>`, review at `#/count/<location>/review`): from a Storage Location page
+  (✓ Count everything here) or Inventory tab ⋮. Lists every product + owner with stock there in active projects; each is
+  marked Matches or given the real count; "Found something else here" adds a product recorded elsewhere. Progress is kept in
+  meta `countDrafts` (not in backups). Saving records each difference with `DB.setCount` (a normal "count" entry) and stores
+  the last count per location in meta `locCounts` (in backups; follows renames).
 - **Locations and owners**: stock is counted per location + owner, with a product total.
   Add asks for both, Remove asks where from, **Move** shifts stock between them. Since 1.10 there is
   one app-wide list of each (Lists tab, `meta` 'locations' / 'owners'); each project keeps the names it
