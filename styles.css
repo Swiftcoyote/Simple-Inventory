@@ -885,3 +885,11 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .arch-banner { display: flex; gap: 10px; align-items: center; }
 .arch-banner .btn { flex: none; width: auto; padding: 0 14px; }
 .arch-warn { border-color: color-mix(in srgb, var(--out) 45%, var(--line)); }
+
+/* 1.32: "All" fills in everything at the Take from place */
+.stepper .qbtn.all { width: 60px; color: var(--accent); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; line-height: 1.1; padding: 0; }
+.stepper .qbtn.all span { font-size: 15px; font-weight: 700; }
+.stepper .qbtn.all small { font-size: 12px; opacity: .8; max-width: 56px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stepper .qbtn.all.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.stepper .qbtn.all:disabled { opacity: .45; }
+.stepper .input { min-width: 0; }

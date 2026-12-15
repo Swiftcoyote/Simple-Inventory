@@ -4,6 +4,16 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.32', build: 35, date: '2026-12-15',
+    title: 'All button for Remove and Move',
+    changes: [
+      'Remove and Move now have an All button next to − and +. After you pick the spot under Take from, it shows how many are there, like All 24.',
+      'Tap All to fill in everything at that spot. The button turns blue, and the form shows the spot going to 0 (empty).',
+      'While All is blue, picking another spot changes the number to match. Typing a number or tapping − or + turns All off.',
+      'It also works when moving to another project and when editing a removal or move.',
+    ],
+  },
+  {
     version: '1.31', build: 34, date: '2026-12-14',
     title: 'Archive finished projects',
     changes: [
