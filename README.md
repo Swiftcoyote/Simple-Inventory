@@ -80,6 +80,12 @@ A phone-first inventory tracker that works offline and installs to your home scr
 - **All button** (1.32): `qtyHtml(..., withAll)` + `wireAll()` add an All button to the Remove and Move
   quantity stepper. It fills in the qty at the Take from place, follows a new place while on, and turns off
   when the qty is typed or stepped. Not on Add or Correct count.
+- **Units** (1.33): `product.unit` ('each' | 'ft' | 'm' | 'box' | 'bag' | 'spool', or a name the user added
+  via "+ Add a new unit…", kept in meta `units` and in backups; missing = each) and `product.perUnit` (Box only:
+  "Box of 100" reminder). One unit per part number, kept the same in every project's copy. Feet, meters and
+  added units take decimals; every quantity and sum goes through `DB.q2()` (2 places). Helpers in app.js:
+  `unitOf`, `uWord`, `NU` ("14 boxes"), `uCap`, `readQty`, `qtyAttrs`. Lists no longer total "units" across
+  products (mixed units don't add up); CSVs have a Unit column.
 - **Lists tab** (1.10): swipeable Storage Locations / Product Owners / Team Members. A location or owner
   opens a page with what's stored/owned there in every project, ⋮ Rename/Remove (renames every project
   and History). Locations have any number of named photos (`meta` 'locPhotos', in backups).
