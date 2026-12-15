@@ -2249,7 +2249,9 @@
   }
 
   async function viewInventory() {
-    setChrome({ title: 'Inventory' });
+    setChrome({ title: 'Inventory', menu: () => menuSheet('Inventory', [
+      { label: 'Count a storage location', run: pickCountLocation },
+    ]) });
     const { items, projects } = await inventoryItems();
     const st = invState;
     const locs = new Set(), owns = new Set();
@@ -2623,7 +2625,7 @@
   async function viewListItem(kind, name) {
     const word = LIST_WORD[kind];
     const isLoc = kind === 'locations';
-    const [{ rows, projects }, allPhotos] = await Promise.all([activeStock(), isLoc ? DB.listLocPhotos() : {}]);
+    const [{ rows, projects }, allPhotos, locCounts, drafts] = await Promise.all([activeStock(), isLoc ? DB.listLocPhotos() : {}, isLoc ? DB.getLocCounts() : {}, isLoc ? DB.getCountDrafts() : {}]);
     const photos = allPhotos[name] || [];
     const key = isLoc ? 'location' : 'owner', other = isLoc ? 'owner' : 'location';
     const here = rows.filter(r => r[key] === name);
@@ -2667,6 +2669,8 @@
         <button class="btn wide" data-a="photo">+ Add photo</button>
         <input type="file" accept="image/*" capture="environment" id="camInput" hidden>
         <input type="file" accept="image/*" id="libInput" hidden>` : ''}
+      ${isLoc ? `<button class="btn primary wide" data-a="count" style="margin-top:12px">✓ ${drafts[name] ? 'Continue counting' : 'Count everything here'}</button>
+        <p class="desc last-count">${drafts[name] ? `Count in progress: ${plural(Object.keys(drafts[name].rows || {}).length, 'product')} checked. ` : ''}${lastCountHtml(locCounts[name])}</p>` : ''}
       <button class="btn wide" data-a="activity" style="margin-top:12px">🔎 See what came in and went out</button>
       <h2 class="section">${isLoc ? 'Stored here' : 'Owned stock'}</h2>
       ${groups.length ? groups.map(g => `
@@ -2683,6 +2687,7 @@
     </div>`);
     frag.querySelector('[data-a=activity]').onclick = () => openActivity(isLoc ? { loc: name } : { own: name });
     if (isLoc) {
+      frag.querySelector('[data-a=count]').onclick = () => go(countHash(name));
       const cam = frag.getElementById('camInput'), lib = frag.getElementById('libInput');
       const onFile = async (input) => {
         const f = input.files?.[0];
@@ -2715,6 +2720,313 @@
       }));
     }
     return frag;
+  }
+
+  // ---------- count a storage location (1.34) ----------
+  // Go to one storage location and check every product stored there, in every active
+  // project. Each product can be marked "Matches" or given the real count; the count is
+  // kept (meta 'countDrafts') while you work, so leaving the screen loses nothing.
+  // Review and save records each difference as a normal Count correction.
+  const countHash = (loc, review) => `#/count/${encodeURIComponent(loc)}${review ? '/review' : ''}`;
+  const ckey = (pid, owner) => JSON.stringify([pid, owner || '']);
+  /** "today", "yesterday" or "Dec 3, 2026". */
+  const dayWord = (iso) => {
+    const d = toDateInput(new Date(iso)), t = toDateInput();
+    const y = toDateInput(new Date(Date.now() - 864e5));
+    return d === t ? 'today' : d === y ? 'yesterday' : fmtDay(d);
+  };
+  /** "Last counted: today by Sam · 2 corrected" (HTML). */
+  const lastCountHtml = (c) => !c ? 'Last counted: never'
+    : `Last counted: <b>${esc(dayWord(c.at))}${c.person ? ` by ${esc(c.person)}` : ''}</b> · ${c.corrected ? `${N(c.corrected)} corrected` : 'all matched'}`;
+
+  /** Everything the count screens need: the products at `loc` (plus ones found there), the
+   *  saved progress and the active projects with their products. */
+  async function countData(loc) {
+    const [data, drafts] = await Promise.all([DB.exportAll(), DB.getCountDrafts()]);
+    const projects = data.projects.filter(p => !p.archivedAt).sort((a, b) => natCmp(a.name, b.name));
+    const projById = Object.fromEntries(projects.map(p => [p.id, p]));
+    const movesBy = {};
+    for (const m of data.movements) (movesBy[m.productId] || (movesBy[m.productId] = [])).push(m);
+    const products = data.products.filter(p => projById[p.projectId]);
+    const prodById = Object.fromEntries(products.map(p => [p.id, p]));
+    const bucketsBy = {};
+    for (const p of products) bucketsBy[p.id] = DB.bucketsOf(movesBy[p.id] || []);
+    const draft = drafts[loc] || { at: new Date().toISOString(), rows: {}, extra: [] };
+    const items = new Map();
+    const add = (p, owner, found) => {
+      const k = ckey(p.id, owner);
+      if (items.has(k)) return;
+      const b = bucketsBy[p.id].find(x => x.location === loc && x.owner === (owner || ''));
+      items.set(k, { key: k, product: p, project: projById[p.projectId], owner: owner || '', rec: b ? b.qty : 0, found });
+    };
+    for (const p of products) for (const b of bucketsBy[p.id]) if (b.location === loc && b.qty > 0) add(p, b.owner, false);
+    for (const k of draft.extra || []) {
+      let pid, owner;
+      try { [pid, owner] = JSON.parse(k); } catch { continue; }
+      if (prodById[pid]) add(prodById[pid], owner, true);
+    }
+    // drop progress for products that are gone (deleted or archived)
+    for (const k of Object.keys(draft.rows)) if (!items.has(k)) delete draft.rows[k];
+    const list = [...items.values()].sort((a, b) => natCmp(a.project.name, b.project.name)
+      || natCmp(productName(a.product), productName(b.product)) || natCmp(a.owner, b.owner));
+    return { list, draft, projects, products, bucketsBy };
+  }
+  const isCounted = (draft, it) => typeof draft.rows[it.key] === 'number';
+
+  /** The count screen: one card per product (and product owner) at the location. */
+  async function viewCount(loc) {
+    const { list, draft, projects, products, bucketsBy } = await countData(loc);
+    const save = () => DB.setCountDraft(loc, draft).catch(() => {});
+    setChrome({
+      title: `Count: ${loc}`, back: listHash('locations', loc),
+      menu: () => menuSheet(`Count: ${loc}`, [
+        { label: 'Start over', danger: true, run: async () => {
+          if (!await confirmSheet('Start the count over?', 'Everything you checked in this count is cleared. Nothing has been saved to your stock yet.', 'Start over')) return;
+          await DB.setCountDraft(loc, null); render();
+        } },
+      ]),
+    });
+    const frag = h(`<div class="count-page">
+      <p class="cc-hint">Check each product on ${esc(loc)}. Tap <b>✓ Matches</b> if the number is right, or type what is actually there and tap <b>✓ Use</b>. Your progress is kept if you leave.</p>
+      <div class="cc-prog"><div class="bar"><i></i></div><b></b></div>
+      <div id="ccList"></div>
+      <button class="btn wide" data-a="found" style="margin-top:4px">+ Found something else here</button>
+      <div class="cc-foot"><button class="btn primary wide" data-a="review">Review and save</button></div>
+    </div>`);
+    const box = frag.getElementById('ccList');
+    const prog = frag.querySelector('.cc-prog');
+    const drawProg = () => {
+      const n = list.filter(it => isCounted(draft, it)).length;
+      prog.querySelector('i').style.width = list.length ? `${n / list.length * 100}%` : '0';
+      prog.querySelector('b').textContent = `${N(n)} of ${N(list.length)} checked`;
+    };
+    const resText = (it) => {
+      const c = draft.rows[it.key], d = DB.q2(c - it.rec);
+      if (!d) return `✓ ${NU(c, it.product)}, matches`;
+      return `Counted ${N(c)} · ${NU(Math.abs(d), it.product)} ${d < 0 ? 'fewer' : 'more'}`;
+    };
+    const cardHtml = (it) => {
+      const p = it.product, done = isCounted(draft, it);
+      const st = done ? (DB.q2(draft.rows[it.key] - it.rec) ? 'diff' : 'ok') : '';
+      const pack = packText(p);
+      return `<div class="card cc ${st}" data-k="${esc(it.key)}">
+        <div class="top">
+          ${p.photo ? `<img class="thumb" alt="" src="${blobUrl(p.photo)}">` : `<div class="thumb">${ICON.box}</div>`}
+          <div class="grow"><div class="t">${esc(p.partNumber || '—')}</div>
+            <div class="s">${esc(p.description || '')}${pack ? ` · ${esc(pack)}` : ''}</div>
+            <div class="s">Product Owner: ${nameHtml(it.owner)}</div>
+            ${it.found ? '<div class="s found">Found here</div>' : ''}</div>
+          <div class="rec">Recorded<b>${N(it.rec)}</b>${esc(uWord(p, it.rec))}</div>
+        </div>
+        ${done ? `<div class="res"><span>${esc(resText(it))}</span><button type="button" class="link-btn" data-a="change">Change</button></div>`
+        : `<form class="ctl" autocomplete="off">
+            <button type="submit" class="btn match">✓ Matches</button>
+            <button type="button" class="qbtn" data-s="-1" aria-label="One less">−</button>
+            <input class="input" name="qty" type="number" ${qtyAttrs(p, 0)} placeholder="Count" aria-label="Actual count" enterkeyhint="done">
+            <button type="button" class="qbtn" data-s="1" aria-label="One more">+</button>
+          </form>`}
+      </div>`;
+    };
+    const wireCard = (el, it) => {
+      const ch = el.querySelector('[data-a=change]');
+      if (ch) ch.onclick = () => { const v = draft.rows[it.key]; delete draft.rows[it.key]; save(); redraw(it, v); };
+      const f = el.querySelector('form.ctl');
+      if (!f) return;
+      const q = f.elements.qty, btn = f.querySelector('.match');
+      const label = () => {
+        const has = q.value.trim() !== '';
+        btn.textContent = has ? `✓ Use ${N(readQty(q.value, it.product))}` : '✓ Matches';
+        btn.classList.toggle('primary', has);
+      };
+      q.oninput = label;
+      f.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+        const cur = q.value.trim() === '' ? it.rec : readQty(q.value, it.product);
+        q.value = Math.max(0, DB.q2(cur + (+b.dataset.s)));
+        label();
+      });
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        const has = q.value.trim() !== '';
+        const n = has ? readQty(q.value, it.product) : it.rec;
+        if (n < 0) { toast('Enter 0 or more'); return; }
+        draft.rows[it.key] = n;
+        save(); q.blur(); redraw(it);
+      };
+      label();
+    };
+    const redraw = (it, refill) => {
+      const old = box.querySelector(`.cc[data-k="${CSS.escape(it.key)}"]`);
+      const node = h(cardHtml(it)).firstElementChild;
+      old.replaceWith(node);
+      wireCard(node, it);
+      if (refill != null) { const q = node.querySelector('[name=qty]'); q.value = refill; q.dispatchEvent(new Event('input')); }
+      drawProg();
+    };
+    let g0 = null, html = '';
+    for (const it of list) {
+      if (it.project.id !== g0) { html += `<div class="sub-head">${esc(it.project.name)}</div>`; g0 = it.project.id; }
+      html += cardHtml(it);
+    }
+    box.innerHTML = list.length ? html
+      : `<div class="card banner">Nothing is recorded on ${esc(loc)} right now. If you find something here, tap <b>+ Found something else here</b>.</div>`;
+    for (const it of list) wireCard(box.querySelector(`.cc[data-k="${CSS.escape(it.key)}"]`), it);
+    drawProg();
+    frag.querySelector('[data-a=review]').onclick = () => {
+      if (!list.some(it => isCounted(draft, it))) { toast('Check at least one product first'); return; }
+      go(countHash(loc, true));
+    };
+    frag.querySelector('[data-a=found]').onclick = async () => {
+      const r = await foundSheet(loc, projects, products, bucketsBy, list);
+      if (!r) return;
+      const k = ckey(r.product.id, r.owner);
+      if (!list.some(it => it.key === k)) draft.extra = [...(draft.extra || []), k];
+      draft.rows[k] = r.count;
+      await save();
+      toast(`${productName(r.product)} added to the count`);
+      render();
+    };
+    return frag;
+  }
+
+  /** "Found something else here": a product the app has, but not at this spot. */
+  function foundSheet(loc, projects, products, bucketsBy, list) {
+    if (!projects.length) { toast('Add a project first'); return Promise.resolve(null); }
+    const lastProj = list[0]?.project.id || projects[0].id;
+    const prodOpts = (pid) => products.filter(p => p.projectId === pid)
+      .sort((a, b) => natCmp(productName(a), productName(b)))
+      .map(p => {
+        const where = bucketsBy[p.id].filter(b => b.qty > 0);
+        const at = where.length === 1 ? ` (${N(where[0].qty)} at ${where[0].location || NOT_SET})` : where.length ? ` (${N(p.stock)} in ${plural(where.length, 'spot')})` : ' (none in stock)';
+        return `<option value="${esc(p.id)}">${esc(productName(p))}${esc(at)}${p.description && p.partNumber ? ` · ${esc(p.description)}` : ''}</option>`;
+      }).join('');
+    return new Promise((resolve) => {
+      sheet(`<h3>Found something else here</h3>
+        <p class="desc" style="margin-top:-8px">A product the app doesn't list on ${esc(loc)}. Pick it, then enter how many are here.</p>
+        <form class="move-form" autocomplete="off">
+          <label class="field"><span>Project</span><select class="input" name="proj">
+            ${projects.map(p => `<option value="${esc(p.id)}" ${p.id === lastProj ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+          <label class="field"><span>Product</span><select class="input" name="prod"></select></label>
+          <div class="own-slot"></div>
+          <div class="qty-slot"></div>
+          <p class="desc">Not in the app at all? Use <b>Add inventory</b> instead.</p>
+          <div class="actions">
+            <button type="button" class="btn" data-a="no">Cancel</button>
+            <button class="btn primary">Add to count</button>
+          </div>
+        </form>`,
+        (el, close) => {
+          const f = el.querySelector('form');
+          let qty = () => 0;
+          const prodOf = () => products.find(p => p.id === f.elements.prod.value);
+          const fillQty = () => {
+            const p = prodOf();
+            // owner: where the product already is when that's one owner, else the project's only owner
+            const project = projects.find(x => x.id === f.elements.proj.value);
+            const owners = p ? [...new Set(bucketsBy[p.id].filter(b => b.qty > 0).map(b => b.owner))] : [];
+            el.querySelector('.own-slot').innerHTML = ownPick(project, owners.length === 1 ? owners[0] : soleOwner(project));
+            wirePicks(el.querySelector('.own-slot'));
+            el.querySelector('.qty-slot').innerHTML = qtyHtml(`Count here${p && unitOf(p).key !== 'each' ? ` (${esc(unitOf(p).many)})` : ''}`, 1, 0, false, p);
+            qty = wireCommon(el.querySelector('.qty-slot'), f, [], () => {}, 0, p);
+          };
+          const fillProj = () => {
+            const opts = prodOpts(f.elements.proj.value);
+            f.elements.prod.innerHTML = opts || '<option value="" disabled selected>No products in this project yet</option>';
+            fillQty();
+          };
+          f.elements.proj.onchange = fillProj;
+          f.elements.prod.onchange = fillQty;
+          fillProj();
+          el.querySelector('[data-a=no]').onclick = () => { close(); resolve(null); };
+          f.onsubmit = (e) => {
+            e.preventDefault();
+            const p = prodOf();
+            if (!p) { toast('Pick a product'); return; }
+            const o = readPick(f, 'own');
+            if (o == null) { toast('Choose or type a product owner'); return; }
+            const n = qty();
+            if (n < 0) { toast('Enter 0 or more'); return; }
+            close();
+            resolve({ product: p, owner: o, count: n });
+          };
+        });
+    });
+  }
+
+  /** Review and save: only the differences are saved, as Count corrections. */
+  async function viewCountReview(loc) {
+    const [{ list, draft }, people] = await Promise.all([countData(loc), DB.listPeople()]);
+    setChrome({ title: 'Review count', back: countHash(loc) });
+    const checked = list.filter(it => isCounted(draft, it));
+    if (!checked.length) { setTimeout(() => go(countHash(loc), true)); return h('<div></div>'); }
+    const changes = checked.filter(it => DB.q2(draft.rows[it.key] - it.rec));
+    const matched = checked.length - changes.length, left = list.length - checked.length;
+    const frag = h(`<div>
+      <div class="card stat-row"><div><b>${N(checked.length)}</b><span>checked</span></div>
+        <div><b>${N(matched)}</b><span>${matched === 1 ? 'matches' : 'match'}</span></div>
+        <div><b>${N(changes.length)}</b><span>different</span></div></div>
+      ${changes.length ? `<h2 class="section">Changes to save</h2>
+        <div class="card rv-list">${changes.map(it => `
+          <div class="rv-row"><span><b>${esc(productName(it.product))}</b> · ${esc(it.project.name)}<br><small class="desc">${nameHtml(it.owner)}</small></span>
+            <span class="d">${N(it.rec)} → ${N(draft.rows[it.key])} ${esc(uWord(it.product, draft.rows[it.key]))}</span></div>`).join('')}</div>`
+      : `<div class="card banner">Everything you checked matches. Saving records that ${esc(loc)} was counted.</div>`}
+      <p class="desc">${matched ? `The ${plural(matched, 'product')} that ${matched === 1 ? 'matches is' : 'match are'} not changed. ` : ''}${left ? `${plural(left, 'product')} you didn't check ${left === 1 ? 'stays' : 'stay'} as recorded. ` : ''}Nothing is saved until you tap <b>Save count</b>.</p>
+      <form class="move-form" autocomplete="off">
+        ${pickHtml('who', 'Who counted?', people, personStart(people), 'team member')}
+        <label class="field"><span>Note</span><input class="input" name="note" value="${esc(`Counted ${loc}`)}" enterkeyhint="done"></label>
+        <div class="actions">
+          <button type="button" class="btn" data-a="back">Back to counting</button>
+          <button class="btn primary">Save count</button>
+        </div>
+      </form>
+    </div>`);
+    const f = frag.querySelector('form');
+    wirePicks(frag);
+    frag.querySelector('[data-a=back]').onclick = () => goBack(countHash(loc));
+    let busy = false;
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const person = readPick(f, 'who');
+      if (person == null) { toast(WHO_MSG); return; }
+      const note = f.elements.note.value.trim() || `Counted ${loc}`;
+      busy = true;
+      lastPerson.set(person);
+      let fixed = 0;
+      const failed = [];
+      for (const it of changes) {
+        try {
+          const { movement } = await DB.setCount({ productId: it.product.id, location: loc, owner: it.owner, person, count: draft.rows[it.key], note });
+          if (movement) fixed++;
+        } catch { failed.push(productName(it.product)); }
+      }
+      if (!changes.length) await DB.addPerson(person).catch(() => {});
+      await DB.saveLocCount(loc, { at: new Date().toISOString(), person, checked: checked.length, corrected: fixed });
+      if (failed.length) {
+        // keep only what didn't save, so it can be tried again
+        const keep = new Set(changes.filter(it => failed.includes(productName(it.product))).map(it => it.key));
+        for (const k of Object.keys(draft.rows)) if (!keep.has(k)) delete draft.rows[k];
+        await DB.setCountDraft(loc, draft);
+        toast(`Could not save ${failed.join(', ')}. The rest is saved.`);
+      } else {
+        await DB.setCountDraft(loc, null);
+        toast(`Count saved: ${N(fixed)} corrected, ${N(matched)} matched`);
+      }
+      go(listHash('locations', loc), true);
+    };
+    return frag;
+  }
+
+  /** Inventory tab ⋮ › Count a storage location: pick which one. */
+  async function pickCountLocation() {
+    const [{ rows }, drafts] = await Promise.all([activeStock(), DB.getCountDrafts()]);
+    const n = {};
+    for (const r of rows) if (r.location) (n[r.location] || (n[r.location] = new Set())).add(r.product.id);
+    const names = [...new Set([...NAMES.locations, ...Object.keys(n)])].sort(nameSort);
+    if (!names.length) { toast('Add a storage location first (Lists › Storage Locations)'); return; }
+    menuSheet('Count a storage location', names.map(name => ({
+      label: `${name}${drafts[name] ? ' (in progress)' : ` (${plural(n[name]?.size || 0, 'product')})`}`,
+      run: () => go(countHash(name)),
+    })), 'Pick the spot you are standing at.');
   }
 
   /** Full-screen photos (1.19): swipe between photos, pinch or double-tap to zoom, drag
@@ -2994,7 +3306,7 @@
       app: BACKUP_APP, format: BACKUP_FORMAT, version: APP_VERSION, build: APP_BUILD, createdAt,
       counts: countsOf(data), data: {
         projects: data.projects, products, movements: data.movements, people: data.people,
-        locations: data.locations, owners: data.owners, locPhotos, units: data.units,
+        locations: data.locations, owners: data.owners, locPhotos, units: data.units, locCounts: data.locCounts,
       },
     };
     const file = new File([JSON.stringify(out)], `inventory-backup-${toDateInput()}.json`, { type: 'application/json' });
@@ -3063,7 +3375,7 @@
     try { obj = JSON.parse(await file.text()); } catch { throw new Error("This isn't a Simple Inventory backup file."); }
     if (!obj || obj.app !== BACKUP_APP || !obj.data) throw new Error("This isn't a Simple Inventory backup file.");
     if (obj.format > BACKUP_FORMAT || obj.build > APP_BUILD) throw new Error(`This backup was made by a newer version (${obj.version} build ${obj.build}). Update the app first: close it fully and open it again.`);
-    const { projects, products, movements, people, locations, owners, locPhotos, units } = obj.data;
+    const { projects, products, movements, people, locations, owners, locPhotos, units, locCounts } = obj.data;
     const ok = Array.isArray(projects) && Array.isArray(products) && Array.isArray(movements)
       && projects.every(p => p && p.id && typeof p.name === 'string')
       && products.every(p => p && p.id && p.projectId)
@@ -3077,6 +3389,11 @@
     };
     if (Array.isArray(people)) data.people = people.filter(n => typeof n === 'string');
     if (Array.isArray(units)) data.units = units.filter(n => typeof n === 'string');   // 1.33: added units
+    // 1.34: when each storage location was last counted
+    if (locCounts && typeof locCounts === 'object' && !Array.isArray(locCounts)) {
+      data.locCounts = {};
+      for (const [n, c] of Object.entries(locCounts)) if (c && typeof c.at === 'string') data.locCounts[n] = { at: c.at, person: String(c.person || ''), checked: +c.checked || 0, corrected: +c.corrected || 0 };
+    }
     // 1.10: app-wide storage locations and product owners, and location photos
     if (Array.isArray(locations)) data.locations = locations.filter(n => typeof n === 'string');
     if (Array.isArray(owners)) data.owners = owners.filter(n => typeof n === 'string');
@@ -4604,6 +4921,18 @@
         `Tap a photo to see it full size: swipe, pinch or double-tap to zoom, and use <b>Rename</b> or <b>Delete</b> at the bottom.`,
         `Tap a team member to see how much they added, removed and moved, and their latest entries. Tap <b>🔎 Search what they added, removed and moved</b> to open Find activity for them. Tap <b>⋮</b> to rename or remove them.`,
         `Renaming updates every project and History. Removing takes a name off the list; History keeps it.`]],
+      ['Counting a storage location', [
+        `Use this to check everything on one shelf, bin or truck at once.`,
+        `<b>Start:</b> tap <b>Lists</b> › <b>Storage Locations</b>, tap the location, then <b>✓ Count everything here</b>. Or on the <b>Inventory</b> tab tap <b>⋮</b> › <b>Count a storage location</b> and pick it.`,
+        `You see every product recorded there, from all projects that aren't archived, grouped by project. Each card shows the <b>Recorded</b> number.`,
+        `<b>Right number?</b> Tap <b>✓ Matches</b>. The card turns green.`,
+        `<b>Different?</b> Type what is actually there (or use <b>−</b> and <b>+</b>), then tap <b>✓ Use</b>. The card turns orange and shows how many more or fewer.`,
+        `Made a mistake? Tap <b>Change</b> on the card.`,
+        `The bar at the top shows how many you've checked. You can leave and come back later: the button then says <b>✓ Continue counting</b>. To throw the count away, tap <b>⋮</b> › <b>Start over</b>.`,
+        `<b>Something here that the app has somewhere else?</b> Tap <b>+ Found something else here</b>, pick the project, product and product owner, and enter how many are here. Not in the app at all? Use <b>Add inventory</b>.`,
+        `Tap <b>Review and save</b>. You see only the changes (like 24 → 22 each), pick <b>Who counted?</b>, check the note, and tap <b>Save count</b>. Nothing changes before that.`,
+        `Each difference is saved as a Count correction in History, Find activity and Reports. Products you didn't check stay as they were.`,
+        `The location page then shows <b>Last counted</b>, who did it and how many were corrected.`]],
       ['Reports', [
         `Tap <b>Reports</b>, or open a project and tap <b>⋮</b> › <b>Reports</b>.`,
         `Tap a big button: <b>Stock &amp; reorder</b> (what to reorder, stock, totals), <b>Monthly use</b> (used each month), <b>Project total</b> (first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when).`,
@@ -4799,12 +5128,12 @@
   const TABS = ['inv', 'all', 'lst', 'rep', 'set'];
   const TAB_ROOT = { inv: '#/', all: '#/inventory', rep: '#/reports', lst: '#/lists', set: '#/settings' };
   const curHash = () => location.hash || '#/';
-  const tabOf = (hash) => /^#\/inventory/.test(hash) ? 'all' : /^#\/reports/.test(hash) ? 'rep' : /^#\/lists/.test(hash) ? 'lst' : /^#\/settings/.test(hash) ? 'set' : 'inv';
+  const tabOf = (hash) => /^#\/inventory/.test(hash) ? 'all' : /^#\/reports/.test(hash) ? 'rep' : /^#\/(lists|count)/.test(hash) ? 'lst' : /^#\/settings/.test(hash) ? 'set' : 'inv';
   const listSubOf = (hash) => { const m = /^#\/lists(?:\/(locations|owners|team))?$/.exec(hash); return m ? (m[1] || lastList.get()) : null; };
   const setSubOf = (hash) => { const m = /^#\/settings(?:\/(app|data))?$/.exec(hash); return m ? (m[1] || lastSet.get()) : null; };
   const isTabRoot = (hash) => /^(#\/?)?$/.test(hash) || hash === '#/inventory' || hash === '#/reports' || !!setSubOf(hash) || !!listSubOf(hash);
   // forms and the delete screens have their own bottom buttons, so no tab bar there
-  const noTabs = (hash) => /^#\/(p\/[^/]+\/new|i\/[^/]+\/edit|inventory\/new|inventory\/[^/]+\/edit|settings\/delete)/.test(hash);
+  const noTabs = (hash) => /^#\/(p\/[^/]+\/new|i\/[^/]+\/edit|inventory\/new|inventory\/[^/]+\/edit|settings\/delete|count\/)/.test(hash);
   let slideDir = 0;
 
   function updateTabs() {
@@ -4897,6 +5226,8 @@
       else if (parts[0] === 'inventory' && parts[1] && parts[2] === 'edit') node = await viewProductForm(null, null, false, decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory' && parts[1]) node = await viewInventoryItem(decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory') node = await viewInventory();
+      else if (parts[0] === 'count' && parts[1] && parts[2] === 'review') node = await viewCountReview(decodeURIComponent(parts[1]));
+      else if (parts[0] === 'count' && parts[1]) node = await viewCount(decodeURIComponent(parts[1]));
       else if (parts[0] === 'reports' && parts[1] === 'activity') node = await viewActivity();
       else if (parts[0] === 'reports') node = await viewReports();
       else if (parts[0] === 'settings' && parts[1] === 'people') node = await viewLists('team'); // before 1.10

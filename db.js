@@ -241,8 +241,8 @@ const DB = (() => {
   }
   /** The app-wide lists kept in 'meta', for backups and safety copies. */
   async function metaLists(meta) {
-    const [people, locations, owners, locPhotos, units] = await Promise.all(['people', 'locations', 'owners', 'locPhotos', 'units'].map(k => reqP(meta.get(k))));
-    return { people: people || [], locations: locations || [], owners: owners || [], locPhotos: locPhotos || {}, units: units || [] };
+    const [people, locations, owners, locPhotos, units, locCounts] = await Promise.all(['people', 'locations', 'owners', 'locPhotos', 'units', 'locCounts'].map(k => reqP(meta.get(k))));
+    return { people: people || [], locations: locations || [], owners: owners || [], locPhotos: locPhotos || {}, units: units || [], locCounts: locCounts || {} };
   }
   async function listNames() {
     const db = await open();
@@ -410,6 +410,20 @@ const DB = (() => {
         delete photos[from];
         meta.put(photos, 'locPhotos');
       }
+      // 1.34: the last count and a count in progress go with the name
+      const counts = (await reqP(meta.get('locCounts'))) || {};
+      if (counts[from]) {
+        const a = counts[from], b = counts[to];
+        counts[to] = b && b.at > a.at ? b : a;
+        delete counts[from];
+        meta.put(counts, 'locCounts');
+      }
+      const drafts = (await reqP(meta.get('countDrafts'))) || {};
+      if (drafts[from]) {
+        if (!drafts[to]) drafts[to] = drafts[from];
+        delete drafts[from];
+        meta.put(drafts, 'countDrafts');
+      }
     }
     await done(tx);
   }
@@ -427,6 +441,10 @@ const DB = (() => {
     if (kind === 'locations') {
       const photos = (await reqP(meta.get('locPhotos'))) || {};
       if (photos[name]) { delete photos[name]; meta.put(photos, 'locPhotos'); }
+      for (const k of ['locCounts', 'countDrafts']) {
+        const all = (await reqP(meta.get(k))) || {};
+        if (all[name]) { delete all[name]; meta.put(all, k); }
+      }
     }
     await done(tx);
   }
@@ -873,7 +891,10 @@ const DB = (() => {
     // 1.33: added units. Older backups have none, so the units on the phone are kept.
     meta.put(uniq([...(Array.isArray(data.units) ? data.units : cur.units), ...data.products.map(p => p.unit)].filter(u => typeof u === 'string').map(tidy)
       .filter(u => u && !BUILT_IN_UNITS.includes(u))).sort(nameSort), 'units');
+    // 1.34: when each storage location was last counted. Older backups have none, so the phone's are kept.
+    meta.put(data.locCounts && typeof data.locCounts === 'object' ? data.locCounts : cur.locCounts, 'locCounts');
     meta.delete('formDraft');   // build 16: an unsaved form belongs to the data being replaced
+    meta.delete('countDrafts'); // 1.34: and so does a count in progress
     for (const n of DATA_STORES) tx.objectStore(n).clear();
     for (const p of data.projects) tx.objectStore('projects').put(p);
     for (const p of data.products) tx.objectStore('products').put({ ...p, stock: sums[p.id] || 0 });
@@ -884,7 +905,7 @@ const DB = (() => {
   /** Erases every project, product, photo and entry (settings in localStorage stay).
    *  A safety copy is kept first, like a restore, so it can be undone. */
   // The Team Member list stays; storage locations, product owners and their photos go.
-  const deleteAll = () => replaceAll({ projects: [], products: [], movements: [], locations: [], owners: [], locPhotos: {} }, { reason: 'deleteAll' });
+  const deleteAll = () => replaceAll({ projects: [], products: [], movements: [], locations: [], owners: [], locPhotos: {}, locCounts: {} }, { reason: 'deleteAll' });
 
   /** The safety copy from before the last restore or delete, or undefined. */
   const beforeRestore = () => get('meta', 'beforeRestore');
@@ -900,6 +921,23 @@ const DB = (() => {
     await done(tx);
   }
   const clearDraft = () => setDraft(null);
+
+  // ---------- counting a storage location (1.34) ----------
+  // meta 'locCounts' = { [location]: { at, person, checked, corrected } }: the last time each
+  // storage location was counted (in backups). meta 'countDrafts' = { [location]: { at, rows:
+  // { [key]: counted }, extra: [key] } }: a count in progress, kept so it survives leaving the
+  // screen. key = JSON [productId, owner]; extra = products found there that weren't recorded there.
+  async function updateMeta(key, fn) {
+    const db = await open();
+    const tx = db.transaction('meta', 'readwrite');
+    const s = tx.objectStore('meta');
+    s.put(fn((await reqP(s.get(key))) || {}), key);
+    await done(tx);
+  }
+  const getLocCounts = async () => (await get('meta', 'locCounts')) || {};
+  const saveLocCount = (loc, rec) => updateMeta('locCounts', (all) => ({ ...all, [loc]: rec }));
+  const getCountDrafts = async () => (await get('meta', 'countDrafts')) || {};
+  const setCountDraft = (loc, d) => updateMeta('countDrafts', (all) => { const n = { ...all }; if (d) n[loc] = d; else delete n[loc]; return n; });
 
   /** How much room the app uses on this phone (build 16): { usage, quota, persisted } in bytes,
    *  or null where the browser can't tell. */
@@ -923,6 +961,7 @@ const DB = (() => {
     open, listProjects, getProject, setArchived, saveProject, deleteProject, deleteProjects, deleteProducts, deleteAll,
     listProducts, getProduct, saveProduct, deleteProduct,
     listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
+    getLocCounts, saveLocCount, getCountDrafts, setCountDraft,
     bucketsOf, firstNewDip, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
     listPeople, addPerson, renamePerson, removePerson, listUnits, addUnit, q2,
