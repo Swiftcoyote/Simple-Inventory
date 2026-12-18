@@ -4,6 +4,23 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.34', build: 38, date: '2026-12-18',
+    title: 'Fixes from the review of the last updates',
+    changes: [
+      'Fixed: counting a storage location can no longer undo stock that was added, removed or moved there after you checked a product. That card goes back to unchecked and says Changed since you checked it, with the old and new Recorded number, so you check it again.',
+      'Fixed: changing a product from Feet or Meters to Each, Box, Bag or Spool offers to round any decimals (like 1,110.5 → 1,111), saved as Count corrections. Before, Remove and All got stuck on the .5.',
+      'Fixed: changing a unit now also changes the copies in archived projects.',
+      'Reports for one project now show stock moved to and from other projects, and count corrections, under each product and in the Totals, so the numbers add up.',
+      'Find activity: with no Storage Location picked, moves between storage locations (and, in All projects, between projects) are still listed but no longer counted as taken, because the stock never left.',
+      'History: long entries (decimals, moves between projects) are easier to read. The before → after numbers drop to their own line when space is tight.',
+      'Count a storage location: typing 12.5 on a product counted in whole boxes now says Whole numbers only instead of Use 12. Stock that belongs to archived projects on that shelf is listed at the top, so it isn\'t mistaken for extra.',
+      'Found something else here marks products already on the count, and won\'t replace a number you already entered.',
+      'An archived product\'s page now says In other projects with the right total.',
+      'Units show in more places: the Take from list (Bin A · Us (12.5 ft)), a move\'s details, and Found something else here.',
+      'The Unit dropdown is now in A to Z order.',
+    ],
+  },
+  {
     version: '1.34', build: 37, date: '2026-12-15',
     title: 'Count everything in a storage location',
     changes: [

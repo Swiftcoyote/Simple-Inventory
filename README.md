@@ -61,6 +61,11 @@ A phone-first inventory tracker that works offline and installs to your home scr
   stock before → after and note. Tap an entry to edit its date, quantity or note
   (stock adjusts; the old values are kept in the entry's `edits`) or to delete it (stock is reversed).
 - **Correct stock count** (⋮ menu on a product) sets the count at one location + owner and records the difference as a "count" entry.
+- **Build 38 review fixes**: a count check remembers the Recorded number it was made against
+  (draft `recs`); if stock there changed, the card is unchecked with a "Changed since you checked it" note.
+  Changing a unit to a whole-number unit offers to round decimal stock (Count corrections) and applies the
+  unit to archived copies too. Reports for one project show moves to/from other projects (`xIn`/`xOut`) and
+  count corrections. Find activity leaves moves that stay inside the search out of the taken/in totals.
 - **Count a storage location** (1.34, `#/count/<location>`, review at `#/count/<location>/review`): from a Storage Location page
   (✓ Count everything here) or Inventory tab ⋮. Lists every product + owner with stock there in active projects; each is
   marked Matches or given the real count; "Found something else here" adds a product recorded elsewhere. Progress is kept in
