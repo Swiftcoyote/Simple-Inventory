@@ -26,6 +26,9 @@
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
     set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
   };
+  // Build 39: Settings › App › Low-stock warnings switch (on unless switched off).
+  const lowPrefs = { on: () => ls.get('lowWarn') !== 'off', set: (on) => { ls.set('lowWarn', on ? 'on' : 'off'); DB.setWarnings(on); } };
+  DB.setWarnings(lowPrefs.on());
   // 1.23: the online barcode lookup was removed; forget its old settings.
   try { localStorage.removeItem('lookupOn'); localStorage.removeItem('lookupRelay'); } catch {}
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -434,7 +437,7 @@
           ${qtyHtml(`${uCap(product)} ${isOut ? 'removed' : 'added'}`, startQty, 1, isOut && !isCount, product)}
           <div class="preview" aria-live="polite"></div>
           ${noteHtml(entry?.note, isOut ? 'e.g. 10 for sections 15A' : 'e.g. delivery from supplier, PO 5521')}
-          ${entry || isOut ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
+          ${entry || isOut || !DB.warnOn() || product.lowOff ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
             <input class="input" name="lowStockAt" type="number" ${qtyAttrs(product, 0)} value="${product.lowStockAt ?? ''}" placeholder="Off">
             <small class="hint low-hint"></small>
           </label>`}
@@ -1557,7 +1560,7 @@
             <small class="hint">Today, unless you're catching up on a delivery from an earlier day.</small></label>
           ${noteHtml('', 'e.g. PO 4417, delivery from supplier')}
         </div>`}
-      ${allItem ? '' : `<label class="field"><span>Low-stock warning (optional)</span>
+      ${allItem ? '' : `<label class="field" ${DB.warnOn() && !existing?.lowOff ? '' : 'hidden'}><span>Low-stock warning (optional)</span>
         <input class="input" name="lowStockAt" type="number" ${qtyAttrs(startUnit, 0)} value="${existing?.lowStockAt ?? ''}" placeholder="Off">
         <small class="hint">Flag this product when the total in stock is at or below this number. Leave empty for no warning.</small>
       </label>`}
@@ -2143,28 +2146,50 @@
         </div>`;
 
   /** Low-stock warning (1.13), set from the product pages: one number per project's copy of
-   *  the product. rows = [{ product, name }]. Empty = no warning. */
+   *  the product. rows = [{ product, name }]. Empty = no warning. Build 39: a switch at the top
+   *  turns the warning off for this product (every copy in the sheet) and keeps the numbers. */
   function lowStockSheet(rows) {
+    const wasOn = !rows.every(r => r.product.lowOff);
     sheet(`<h3>Low-stock warning</h3>
-      <p class="desc" style="margin-top:-8px">Show <b>Low</b> when the stock is at or below this number. Leave empty for no warning.</p>
-      <form>${rows.map((r, i) => `<label class="field"><span>${esc(r.name)} · ${esc(NU(r.product.stock, r.product))} in stock</span>
+      <form>
+        <label class="card row switch-row low-switch">
+          <div class="grow"><div class="t">Warn when it runs low</div><div class="s">Off hides <b>Low</b> for this product${rows.length > 1 ? ' in every project' : ''}. The ${rows.length > 1 ? 'numbers are' : 'number is'} kept for when you turn it back on.</div></div>
+          <input type="checkbox" class="switch" name="on" ${wasOn ? 'checked' : ''}>
+        </label>
+        <div class="low-nums">
+        <p class="desc">Show <b>Low</b> when the stock is at or below this number. Leave empty for no warning.</p>
+        ${rows.map((r, i) => `<label class="field"><span>${esc(r.name)} · ${esc(NU(r.product.stock, r.product))} in stock</span>
         <input class="input" name="low${i}" type="number" ${qtyAttrs(r.product, 0)} value="${r.product.lowStockAt ?? ''}" placeholder="Off"></label>`).join('')}
+        </div>
         <div class="actions"><button type="button" class="btn" data-a="no">Cancel</button><button class="btn primary">Save</button></div></form>`,
       (el, close) => {
         const f = el.querySelector('form');
+        const nums = el.querySelector('.low-nums');
+        const dim = () => { const on = f.elements.on.checked; nums.classList.toggle('off', !on); nums.querySelectorAll('input').forEach(x => x.disabled = !on); };
+        f.elements.on.onchange = dim; dim();
         el.querySelector('[data-a=no]').onclick = close;
         f.onsubmit = async (e) => {
           e.preventDefault();
+          const on = f.elements.on.checked;
           const vals = rows.map((r, i) => { const raw = f.elements[`low${i}`].value.trim(); return raw === '' ? null : unitOf(r.product).dec ? DB.q2(parseFloat(raw)) : parseInt(raw, 10); });
-          if (vals.some(v => v != null && (isNaN(v) || v < 0))) { toast('Low-stock warning must be 0 or more'); return; }
+          if (on && vals.some(v => v != null && (isNaN(v) || v < 0))) { toast('Low-stock warning must be 0 or more'); return; }
           close();
           let n = 0;
-          for (const [i, r] of rows.entries()) if (vals[i] !== (r.product.lowStockAt ?? null)) { await DB.setLowStock(r.product.id, vals[i]); n++; }
-          toast(!n ? 'No changes' : rows.length === 1 ? (vals[0] == null ? 'Low-stock warning off' : `Warns at ${NU(vals[0], rows[0].product)} or less`) : 'Low-stock warnings saved');
+          for (const [i, r] of rows.entries()) {
+            const v = on ? vals[i] : r.product.lowStockAt ?? null;
+            if (v !== (r.product.lowStockAt ?? null) || !on !== !!r.product.lowOff) { await DB.setLowStock(r.product.id, v, !on); n++; }
+          }
+          toast(!n ? 'No changes' : !on ? 'Low-stock warning switched off' : rows.length === 1 ? (vals[0] == null ? 'Low-stock warning off' : `Warns at ${NU(vals[0], rows[0].product)} or less`) : 'Low-stock warnings saved');
           render();
         };
       });
   }
+  /** Build 39: the product-page row's value. Off = switched off; the number stays saved. */
+  const lowRowText = (ps, unitOfP) => {
+    const set = ps.filter(p => p.lowStockAt != null);
+    if (ps.every(p => p.lowOff)) return set.length === 1 && ps.length === 1 ? `Off (${NU(set[0].lowStockAt, unitOfP)} saved)` : 'Off';
+    return null;
+  };
   const lowRowHtml = (text) => `<button type="button" class="low-row" data-a="low">
       <span class="lr-l">Low-stock warning</span><span class="lr-v">${text}</span>${ICON.chev}</button>`;
 
@@ -2199,7 +2224,7 @@
         { label: 'Edit product and photos', run: () => go(`#/i/${id}/edit`) },
         ...(item ? [{ label: 'See in all projects', run: () => go(`#/inventory/${encodeURIComponent(item.key)}`, true) }] : []),
         ...(arch ? [] : [
-          { label: 'Low-stock warning', run: () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]) },
+          ...(DB.warnOn() ? [{ label: 'Low-stock warning', run: () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]) }] : []),
           { label: 'Correct stock count', run: () => correctCount(p) },
         ]),
         { label: 'Delete product', danger: true, run: async () => {
@@ -2226,7 +2251,7 @@
           <div class="big ${p.stock ? '' : 'zero'} ${low ? 'low' : ''}">${N(p.stock)}<small class="big-u">${esc(uWord(p, p.stock))}</small></div>
         </div>
         ${places.length ? placeTableHtml(places, p) : `<div class="ptable-empty">None in stock here.</div>`}
-        ${arch ? '' : lowRowHtml(p.lowStockAt != null ? `At ${NU(p.lowStockAt, p)} or less` : 'Off')}
+        ${arch || !DB.warnOn() ? '' : lowRowHtml(lowRowText([p], p) || (p.lowStockAt != null ? `At ${NU(p.lowStockAt, p)} or less` : 'Off'))}
       </div>
       ${arch ? '' : actionsHtml(p.stock > 0)}
       ${others > 0 ? `<a class="card row all-link" href="#/inventory/${encodeURIComponent(item.key)}">
@@ -2243,7 +2268,8 @@
     frag.querySelectorAll('[data-act]').forEach(b => b.onclick = () => stockAction(b.dataset.act, p));
     if (arch) { wireArchivedBanner(frag, project); return frag; }
     if (pendingAdd === id) { pendingAdd = null; setTimeout(() => stockAction('in', p), 150); }
-    frag.querySelector('[data-a=low]').onclick = () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]);
+    const lowBtn = frag.querySelector('[data-a=low]');
+    if (lowBtn) lowBtn.onclick = () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]);
     frag.querySelectorAll('.hist li').forEach(li => li.onclick = () => {
       const r = rows.find(x => x.m.id === li.dataset.id);
       entrySheet(p, r.m, r.before, r.after);
@@ -2422,7 +2448,7 @@
         { label: 'Edit product and photos', run: () => which('Edit product and photos', it.rows, r => go(`#/i/${r.product.id}/edit`),
           it.rows.length > 1 ? [{ label: `All ${it.rows.length} projects`, run: () => go(`#/inventory/${encodeURIComponent(key)}/edit`) }] : []) },
         ...(it.total > 0 ? [{ label: 'Move stock', run: () => $view.querySelector('[data-act=move]')?.click() }] : []),
-        { label: 'Low-stock warning', run: () => lowStockSheet(it.rows.map(r => ({ product: r.product, name: r.project.name }))) },
+        ...(DB.warnOn() ? [{ label: 'Low-stock warning', run: () => lowStockSheet(it.rows.map(r => ({ product: r.product, name: r.project.name }))) }] : []),
         { label: 'Correct stock count', run: () => which('Correct stock count', it.rows, r => correctCount(r.product)) },
         { label: 'Delete product', danger: true, run: () => which('Delete product', it.rows, async r => {
           if (!await deleteProductAsk(r.product, it.rows.length > 1 ? ` in ${r.project.name}` : '')) return;
@@ -2445,7 +2471,9 @@
             <div class="low-line">in ${plural(it.rows.length, 'project')} · ${plural(nLoc, 'storage location')}</div></div>
           <div class="big ${it.total ? '' : 'zero'}">${N(it.total)}<small class="big-u">${esc(uWord(it, it.total))}</small></div>
         </div>
-        ${lowRowHtml((() => {
+        ${!DB.warnOn() ? '' : lowRowHtml((() => {
+          const off = lowRowText(it.rows.map(r => r.product), it);
+          if (off) return off;
           const set = it.rows.filter(r => r.product.lowStockAt != null);
           if (!set.length) return 'Off';
           if (it.rows.length === 1) return `At ${NU(set[0].product.lowStockAt, it)} or less`;
@@ -2460,7 +2488,7 @@
           <div class="row">
             <div class="proj-icon">${esc((project.name.trim()[0] || '?').toUpperCase())}</div>
             <div class="grow"><div class="t wrap2">${esc(project.name)}</div>
-              ${p.lowStockAt != null ? `<div class="s">Warns at ${esc(NU(p.lowStockAt, p))} or less</div>` : ''}</div>
+              ${DB.warns(p) ? `<div class="s">Warns at ${esc(NU(p.lowStockAt, p))} or less</div>` : ''}</div>
             <div class="count ${p.stock ? '' : 'zero'} ${lowP ? 'low' : ''}"><span class="n">${N(p.stock)}</span><span class="l">${esc(uWord(p, p.stock))}</span>${lowP ? '<span class="tag low">Low</span>' : ''}</div>
             ${ICON.chev}
           </div>
@@ -2475,7 +2503,8 @@
     </div>`);
 
     wireGallery(frag, it.photos);
-    frag.querySelector('[data-a=low]').onclick = () => lowStockSheet(it.rows.map(r => ({ product: r.product, name: r.project.name })));
+    const lowBtn = frag.querySelector('[data-a=low]');
+    if (lowBtn) lowBtn.onclick = () => lowStockSheet(it.rows.map(r => ({ product: r.product, name: r.project.name })));
     // Add can go to any project (a project without this product gets it); Remove and Move only
     // where there is stock.
     const byProj = new Map(it.rows.map(r => [r.project.id, r]));
@@ -3848,6 +3877,9 @@
   ];
   const ALL_SECS = REP_SECTIONS.map(x => x[0]);
   // 1.20 As of a day: stock on one day. These need a date range, so they're off in that mode.
+  // Build 39: the parts about low stock, left out while low-stock warnings are off in Settings
+  const LOW_SECS = ['reorder', 'colLow', 'colLeft', 'sortLow'];
+  const noLowSecs = (secs) => DB.warnOn() ? secs : { ...secs, ...Object.fromEntries(LOW_SECS.map(k => [k, false])) };
   const ASOF_OFF = ['totals', 'colAdded', 'colUsed', 'monthly', 'byProd', 'byLoc', 'byOwn', 'byWho', 'byNote', 'entries'];
   const secSet = (...keys) => Object.fromEntries(ALL_SECS.map(k => [k, keys.includes(k)]));
   const PRESETS = [
@@ -3941,7 +3973,7 @@
     const dayStock = new Map();
     if (pastDay) for (const m of data.movements) if (pName[m.projectId] != null && toDateInput(new Date(m.at)) <= to) dayStock.set(m.productId, (dayStock.get(m.productId) || 0) + (m.delta || 0));
     const stockOn = (p) => pastDay ? (dayStock.get(p.id) || 0) : p.stock;
-    const lowOn = (p) => p.lowStockAt != null && stockOn(p) <= p.lowStockAt;
+    const lowOn = (p) => DB.warns(p) && stockOn(p) <= p.lowStockAt;   // build 39: not when switched off
     const keyOf = (p) => many ? invKey(p) : p.id;
     // months in the range, as 'YYYY-MM', for Used each month
     const months = [];
@@ -4008,7 +4040,7 @@
       o.added = DB.q2(o.added + a.added); o.used = DB.q2(o.used + a.used); o.end = DB.q2(o.end + a.end); o.copies++;
       o.count = DB.q2(o.count + a.count); o.xIn = DB.q2(o.xIn + a.xIn); o.xOut = DB.q2(o.xOut + a.xOut);   // build 38
       if (lowOn(p)) o.low = true;
-      const lv = p.lowStockAt ?? null;
+      const lv = DB.warns(p) ? p.lowStockAt : null;
       if (a.end || lowOn(p) || lv != null) o.projects.push([pName[p.projectId], a.end, lowOn(p), lv]);
       if (lv != null) o.levels.push({ end: a.end, level: lv });
       for (const [hk, q] of hand.get(p.id) || []) { const l = hk.split('\u0000')[0]; if (q) o.places.set(l, (o.places.get(l) || 0) + q); }
@@ -4019,7 +4051,7 @@
       o.lowAt = o.copies === 1 && o.levels.length ? o.levels[0].level : null;
       o.left = o.levels.length ? Math.min(...o.levels.map(x => x.end - x.level)) : null;
     }
-    if (st.secs?.sortLow) {
+    if (st.secs?.sortLow && DB.warnOn()) {
       const ordered = [...simple.values()].sort((a, b) => (a.left == null) - (b.left == null) || (a.left ?? 0) - (b.left ?? 0));
       simple.clear(); for (const o of ordered) simple.set(o.key, o);   // stable sort keeps part-number order within ties
     }
@@ -4108,11 +4140,11 @@
     const many = !st.proj;
     const prodName = (p) => `${esc(productName(p))}${p.partNumber && p.description ? ` <span class="muted">${esc(p.description)}</span>` : ''}`;
 
-    const secs = asOf ? { ...st.secs, ...Object.fromEntries(ASOF_OFF.map(k => [k, false])) } : st.secs;
+    const secs = noLowSecs(asOf ? { ...st.secs, ...Object.fromEntries(ASOF_OFF.map(k => [k, false])) } : st.secs);
     const dateLbl = asOf ? `Stock as of ${fmtDay(st.to)}` : `${fmtDay(st.from)} to ${fmtDay(st.to)}`;
     const preset = PRESETS.find(x => x.key === st.preset);
     const repTitle = preset ? preset.title : 'Inventory report';
-    const TOP_SECS = REP_SECTIONS.filter(x => !x[4]).map(x => x[0]);   // sections, not their options
+    const TOP_SECS = REP_SECTIONS.filter(x => !x[4] && (DB.warnOn() || !LOW_SECS.includes(x[0]))).map(x => x[0]);   // sections, not their options
     const nOn = TOP_SECS.filter(k => secs[k]).length;
     const onNames = REP_SECTIONS.filter(x => secs[x[0]] && !x[4]).map(x => x[1]);
     const nOff = asOf ? TOP_SECS.filter(k => st.secs[k] && ASOF_OFF.includes(k)).length : 0;
@@ -4263,7 +4295,7 @@
           <div class="secs-now">${onNames.length ? esc(onNames.join(' · ')) : 'Nothing ticked yet'}</div>
           ${asOf ? `<p class="hint" style="margin:6px 0 0">The greyed-out boxes need a date range, so they're left out of an As of a day report.${nOff ? ` ${nOff === 1 ? 'One ticked box is' : `${nOff} ticked boxes are`} left out.` : ''}</p>` : ''}
           ${['simple', 'details'].map(g => `<div class="secs-h">${g === 'simple' ? 'Simple' : 'Details'}</div>
-            ${REP_SECTIONS.filter(x => x[3] === g).map(([k, l, d, , parent]) => `<label class="ck ${parent ? 'sub' : ''}">
+            ${REP_SECTIONS.filter(x => x[3] === g && (DB.warnOn() || !LOW_SECS.includes(x[0]))).map(([k, l, d, , parent]) => `<label class="ck ${parent ? 'sub' : ''}">
               <input type="checkbox" name="sec-${k}" ${st.secs[k] ? 'checked' : ''} ${(parent && !st.secs[parent]) || (asOf && ASOF_OFF.includes(k)) ? 'disabled' : ''}>
               <div><div class="l">${esc(l)}</div>${d ? `<div class="d">${esc(d)}</div>` : ''}</div></label>`).join('')}`).join('')}
         </details>
@@ -4320,7 +4352,7 @@
     });
     const sb = f.querySelector('.secs-box');
     sb.ontoggle = () => { st.secsOpen = sb.open; saveRep(); };
-    for (const k of ALL_SECS) f.elements[`sec-${k}`].onchange = (e) => {
+    for (const k of ALL_SECS.filter(k => f.elements[`sec-${k}`])) f.elements[`sec-${k}`].onchange = (e) => {
       st.secs[k] = e.target.checked;
       if (k === 'stock' && !e.target.checked) st.secs.locs = st.secs.sortLow = false;
       // still matches a big button? keep it picked; otherwise it's a custom report
@@ -4666,7 +4698,7 @@
 
   /** 1.17: the spreadsheet has the same sections as the report on screen, in the same order. */
   function reportCsvFiles(r, st, base, projLabel, filterBits, repTitle, dateLbl = `${st.from} to ${st.to}`) {
-    const secs = st.secs, many = !st.proj, showStock = st.who === ALL;
+    const secs = noLowSecs(st.secs), many = !st.proj, showStock = st.who === ALL;
     // 1.33: every product row has a Unit column after Description
     const pn = (p) => p.partNumber || '', ds = (p) => p.description || '', un = (p) => unitOf(p).one;
     const sum = [[repTitle, projLabel, dateLbl, ...filterBits]];
@@ -4779,6 +4811,13 @@
           <div class="grow"><div class="t">How to use the app</div><div class="s">Every screen, step by step: adding, scanning, stock, Lists, Reports, backups</div></div>${ICON.chev}
         </a>
       </div>
+      <h2 class="section">Warnings</h2>
+      <div class="list">
+        <label class="card row switch-row">
+          <div class="grow"><div class="t">Low-stock warnings</div><div class="s">${DB.warnOn() ? 'Show <b>Low</b> on products at or below their warning number' : "Off: no <b>Low</b> tags, counts or Reorder list anywhere. Each product's warning number is kept."}</div></div>
+          <input type="checkbox" class="switch" name="lowWarn" ${DB.warnOn() ? 'checked' : ''}>
+        </label>
+      </div>
       <h2 class="section">About</h2>
       <div class="card about">
         <div class="t">Simple Inventory</div>
@@ -4858,6 +4897,14 @@
     if (rm) rm.onchange = (e) => {
       ls.set('backupReminder', e.target.checked ? 'on' : 'off');
       toast(e.target.checked ? 'Backup reminder on' : 'Backup reminder off');
+    };
+    const lw = frag.querySelector('[name=lowWarn]');
+    if (lw) lw.onchange = (e) => {
+      const on = e.target.checked;
+      lowPrefs.set(on);
+      e.target.closest('.switch-row').querySelector('.s').innerHTML = on ? 'Show <b>Low</b> on products at or below their warning number'
+        : "Off: no <b>Low</b> tags, counts or Reorder list anywhere. Each product's warning number is kept.";
+      toast(on ? 'Low-stock warnings on' : 'Low-stock warnings off');
     };
     return frag;
   }
@@ -5005,8 +5052,10 @@
       ['Low-stock warning', [
         `Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>).`,
         `Enter a number. At or below it, the product gets a red <b>Low</b> tag, its project counts it, and the red <b>Low</b> button lists it.`,
-        `Leave it empty to turn the warning off.`,
-        `On an <b>Inventory</b> tab product page, you can set it for each project at once.`,
+        `To turn one product's warning off but keep its number, switch off <b>Warn when it runs low</b> at the top. The row then says <b>Off</b>. Switch it on again to bring the warning back.`,
+        `Leave the number empty to have no warning at all.`,
+        `On an <b>Inventory</b> tab product page, you can set it for each project at once. The switch there turns it off in every project.`,
+        `To turn off every low-stock warning: <b>Settings</b> › <b>App</b> › <b>Low-stock warnings</b>. While it's off there are no <b>Low</b> tags, counts, popups or Reorder list, and the warning boxes are hidden. Every product's number is kept for when you switch it back on.`,
         `You can also set it on Add inventory, when adding stock, or in <b>Edit product and photos</b>.`]],
       ['History and fixing mistakes', [
         `A product's History (its page inside a project) lists every change, newest first: date, added/removed/moved/count, quantity, storage location, product owner, team member, total before → after, and note.`,

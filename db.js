@@ -10,7 +10,9 @@
  *   products  { id, projectId, partNumber, description, photo (Blob|null), stock,
  *               morePhotos (1.11: [Blob], the extra photos; `photo` is the main one, shown
  *               in lists; missing = none),
- *               lowStockAt (number|null: flag when stock <= this), barcode (1.16: the
+ *               lowStockAt (number|null: flag when stock <= this), lowOff (build 39:
+ *               true = this product's warning is switched off; lowStockAt is kept so
+ *               switching it back on restores it), barcode (1.16: the
  *               scanned UPC/EAN linked to this product, or null), location (unused, kept
  *               null), createdAt, updatedAt,
  *               unit (1.33: 'each' | 'ft' | 'm' | 'box' | 'bag' | 'spool', or a unit name
@@ -585,7 +587,13 @@ const DB = (() => {
       (a.partNumber || a.description).localeCompare(b.partNumber || b.description, undefined, { numeric: true, sensitivity: 'base' }));
   }
   const getProduct = (id) => get('products', id);
-  const isLow = (p) => p.lowStockAt != null && p.stock <= p.lowStockAt;
+  // Build 39: low-stock warnings can be switched off for the whole app (Settings) or for one
+  // product (lowOff). Either way the warning number is kept for when it's switched back on.
+  let warnAll = true;
+  const setWarnings = (on) => { warnAll = !!on; };
+  const warnOn = () => warnAll;
+  const warns = (p) => warnAll && !p.lowOff && p.lowStockAt != null;
+  const isLow = (p) => warns(p) && p.stock <= p.lowStockAt;
   const cleanLow = (v) => (v === '' || v == null || isNaN(v)) ? null : Math.max(0, q2(v));
   const cleanUnit = (v) => tidy(v) || 'each';
   const cleanPer = (v) => (v === '' || v == null || isNaN(v) || +v <= 0) ? null : q2(v);
@@ -641,14 +649,16 @@ const DB = (() => {
     return rec;
   }
 
-  /** Sets or clears (null) a product's low-stock warning level. */
-  async function setLowStock(id, value) {
+  /** Sets or clears (null) a product's low-stock warning level. off (build 39): true/false
+   *  switches the product's warning off/on; undefined leaves it as it is. */
+  async function setLowStock(id, value, off) {
     const db = await open();
     const tx = db.transaction('products', 'readwrite');
     const ps = tx.objectStore('products');
     const p = await reqP(ps.get(id));
     if (!p) { tx.abort(); throw new Error('Product not found'); }
     p.lowStockAt = cleanLow(value); p.updatedAt = now();
+    if (off !== undefined) { if (off) p.lowOff = true; else delete p.lowOff; }
     ps.put(p);
     await done(tx);
     return p;
@@ -962,7 +972,7 @@ const DB = (() => {
     listProducts, getProduct, saveProduct, deleteProduct,
     listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
     getLocCounts, saveLocCount, getCountDrafts, setCountDraft,
-    bucketsOf, firstNewDip, isLow, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
+    bucketsOf, firstNewDip, isLow, warns, warnOn, setWarnings, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
     listPeople, addPerson, renamePerson, removePerson, listUnits, addUnit, q2,
     exportAll, replaceAll, beforeRestore,
