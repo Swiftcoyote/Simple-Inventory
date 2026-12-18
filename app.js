@@ -109,11 +109,12 @@
   const uCap = (p) => { const u = unitOf(p); const w = u.key === 'ft' ? 'Feet' : u.key === 'm' ? 'Meters' : u.key === 'each' ? 'Quantity' : u.many; return w[0].toUpperCase() + w.slice(1); };
   /** "Box of 100", or '' (the reminder only shows on boxes). */
   const packText = (p) => unitOf(p).pack && p?.perUnit ? `Box of ${N(p.perUnit)}` : '';
-  /** The Unit dropdown: built-in units, then the ones the person added, then "Add a new unit…". */
+  /** The Unit dropdown: built-in units and the ones the person added, A to Z (build 38), then
+   *  "Add a new unit…". */
   const unitOptionsHtml = (cur, added) => {
-    const extra = [...new Set([...added, ...(UNITS.some(u => u.key === cur) ? [] : [cur])])].filter(Boolean)
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    const extra = [...new Set([...added, ...(UNITS.some(u => u.key === cur) ? [] : [cur])])].filter(Boolean);
     return [...UNITS.map(u => [u.key, u.name]), ...extra.map(k => [k, k])]
+      .sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: 'base' }))
       .map(([k, n]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')
       + '<option value="__new">+ Add a new unit…</option>';
   };
@@ -268,12 +269,13 @@
     return v;
   }
   /** Dropdown of the places that hold stock: "Bin A · Us (10)". */
-  function fromHtml(buckets, chosen) {
+  // build 38: p (the product) adds the unit: "Bin A · Us (12.5 ft)"
+  function fromHtml(buckets, chosen, p = null) {
     const sel = chosen != null ? chosen : buckets.length === 1 ? 0 : -1;
     return `<label class="field"><span>Take from</span>
       <select class="input" name="from">
         ${sel < 0 ? `<option value="" disabled selected>Choose where from…</option>` : ''}
-        ${buckets.map((b, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(placeLabel(b.location, b.owner))} (${N(b.qty)})</option>`).join('')}
+        ${buckets.map((b, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(placeLabel(b.location, b.owner))} (${esc(p ? NU(b.qty, p) : N(b.qty))})</option>`).join('')}
       </select></label>`;
   }
   const qtyAt = (buckets, l, o) => buckets.find(b => b.location === (l || '') && b.owner === (o || ''))?.qty || 0;
@@ -427,7 +429,7 @@
           ${projChoiceHtml(choices, product)}
           ${dateHtml(startDate, today)}
           ${personHtml(people, entry)}
-          ${isOut ? fromHtml(sources, startFrom)
+          ${isOut ? fromHtml(sources, startFrom, product)
             : locPick(project, startLoc) + ownPick(project, startOwner)}
           ${qtyHtml(`${uCap(product)} ${isOut ? 'removed' : 'added'}`, startQty, 1, isOut && !isCount, product)}
           <div class="preview" aria-live="polite"></div>
@@ -566,7 +568,7 @@
           ${projChoiceHtml(choices, product, 'From project')}
           ${dateHtml(startDate, today)}
           ${personHtml(people, entry)}
-          ${fromHtml(sources, startFrom)}
+          ${fromHtml(sources, startFrom, product)}
           <div class="to-group">
             <div class="to-lbl">Move to</div>
             ${targets.length > 1 || xEdit ? `<label class="field"><span>Project</span>
@@ -762,7 +764,7 @@
           : isMove ? `<dt>From</dt><dd>${placeHtml(m.location, m.owner)}</dd><dt>To</dt><dd>${placeHtml(m.toLocation, m.toOwner)}</dd>`
           : `<dt>Storage Location</dt><dd>${nameHtml(m.location)}</dd><dt>Product Owner</dt><dd>${nameHtml(m.owner)}</dd>`}
         <dt>Team Member</dt><dd>${nameHtml(m.person)}</dd>
-        ${xf ? `<dt>${esc(here)}</dt><dd>${N(before)} → ${N(after)}</dd>${peerBal ? `<dt>${esc(there)}</dt><dd>${N(peerBal.before)} → ${N(peerBal.after)}</dd>` : ''}`
+        ${xf ? `<dt>${esc(here)}</dt><dd>${N(before)} → ${esc(NU(after, product))}</dd>${peerBal ? `<dt>${esc(there)}</dt><dd>${N(peerBal.before)} → ${esc(NU(peerBal.after, product))}</dd>` : ''}`
           : `<dt>Total</dt><dd>${N(before)} → ${esc(NU(after, product))}</dd>`}
         <dt>Note</dt><dd>${m.note ? esc(m.note) : '<span class="muted">None</span>'}</dd>
       </dl>
@@ -1441,6 +1443,23 @@
     return frag;
   }
 
+  /** build 38: asks before rounding stock with decimals when the unit changes to a whole-number
+   *  unit (Each, Box, Bag, Spool). rows = [{ product, location, owner, qty }]. */
+  function roundSheet(rows, unit) {
+    const u = unitOf(unit);
+    return new Promise((resolve) => {
+      sheet(`<h3>Round to whole numbers?</h3>
+        <p class="desc">${esc(u.name)} is counted in whole numbers, but this stock has decimals:</p>
+        <ul class="round-list">${rows.map(r => `<li>${esc(PNAME[r.product.projectId] || 'This project')} · ${esc(placeLabel(r.location, r.owner))}: <b>${N(r.qty)} → ${N(Math.round(r.qty))}</b></li>`).join('')}</ul>
+        <p class="desc">Each change is saved as a Count correction in History. Or pick Cancel and keep the old unit.</p>
+        <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn primary" data-a="ok">Round and save</button></div>`,
+        (el, close) => {
+          el.querySelector('[data-a=no]').onclick = () => { close(); resolve(false); };
+          el.querySelector('[data-a=ok]').onclick = () => { close(); resolve(true); };
+        });
+    });
+  }
+
   /** New inventory (in a project, or from the Inventory tab with `fromInv`: then the form
    *  starts with a Project dropdown) or Edit product. allKey (1.14): edit every project's
    *  copy of an Inventory tab item at once (part number, description, photos). */
@@ -1518,7 +1537,7 @@
       <label class="field"><span>Unit</span>
         <select class="input" name="unit">${unitOptionsHtml(startUnit, addedUnits)}</select>
         <input class="input" name="unitNew" placeholder="Name of the new unit, e.g. Roll or Case" autocapitalize="words" hidden>
-        <small class="hint">How it's counted. Feet, meters and units you add can have decimals.${existing || allItem ? " Changing it doesn't change the numbers, only what they count. It changes in every project that has this part number." : ''}</small>
+        <small class="hint">How it's counted. Feet, meters and units you add can have decimals.${existing || allItem ? " Changing it doesn't change the numbers, only what they count (decimals are rounded if you pick Each, Box, Bag or Spool). It changes in every project that has this part number, archived ones too." : ''}</small>
       </label>
       <label class="field" id="perBox" ${unitOf(startUnit).pack ? '' : 'hidden'}><span>How many in one box? (optional)</span>
         <input class="input" name="perUnit" type="number" inputmode="decimal" min="0" step="any" value="${startPer ?? ''}" placeholder="e.g. 100">
@@ -1873,8 +1892,33 @@
       }
       const perRaw = form.elements.perUnit.value.trim();
       const perUnit = unitOf(unit).pack && perRaw !== '' && parseFloat(perRaw) > 0 ? DB.q2(parseFloat(perRaw)) : null;
+      // build 38: every copy of this part number shares the unit, archived projects included
+      let unitCopies = [];
+      if (existing || allItem) {
+        const key = allItem ? allKey : invKey({ ...existing, partNumber });
+        const all = key.startsWith('pn:') ? (await inventoryItems({ withArchived: true })).items.find(i => i.key === key) : null;
+        unitCopies = (all?.rows || []).map(r => ({ product: r.product, buckets: r.buckets }));
+        if (existing && !unitCopies.some(c => c.product.id === existing.id)) unitCopies.push({ product: existing, buckets: DB.bucketsOf(await DB.listMovements(existing.id)) });
+      }
+      // build 38: Each, Box, Bag and Spool are whole numbers. Stock with decimals (from feet or
+      // meters) is rounded with a Count correction, so Remove, Move and All keep working.
+      const toRound = unitOf(unit).dec ? [] : unitCopies.flatMap(c => c.buckets.filter(b => !Number.isInteger(b.qty)).map(b => ({ product: c.product, ...b })));
+      const lowToRound = unitOf(unit).dec ? [] : unitCopies.filter(c => c.product.lowStockAt != null && !Number.isInteger(c.product.lowStockAt)).map(c => c.product);
+      if (toRound.length && !await roundSheet(toRound, unit)) return;
+      const doRound = async () => {
+        for (const b of toRound) {
+          await DB.setCount({ productId: b.product.id, location: b.location, owner: b.owner, person: lastPerson.get(), count: Math.round(b.qty),
+            note: `Rounded to a whole number when the unit changed to ${unitOf(unit).name}` }).catch(() => {});
+        }
+        for (const p2 of lowToRound) await DB.setLowStock(p2.id, Math.round(p2.lowStockAt)).catch(() => {});
+      };
       if (allItem) {
         for (const c of copies) await DB.saveProduct({ id: c.id, projectId: c.projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1), unit, perUnit });
+        for (const { product: c } of unitCopies) {
+          if (copies.some(x => x.id === c.id) || ((c.unit || 'each') === unit && (c.perUnit ?? null) === perUnit)) continue;
+          await DB.saveProduct({ id: c.id, partNumber: c.partNumber, description: c.description, unit, perUnit });
+        }
+        await doRound();
         toast(`Saved in ${plural(copies.length, 'project')}`);
         goBack(`#/inventory/${encodeURIComponent(invKey({ ...copies[0], partNumber }))}`);
         return;
@@ -1899,13 +1943,15 @@
         id: existing?.id, projectId, partNumber, description, barcode, photo: photos[0] || null, morePhotos: photos.slice(1),
         initialStock, location, owner, person, lowStockAt, at: when?.at, dateOnly: when?.dateOnly, note, unit, perUnit,
       });
-      // 1.33: the unit is the same in every project's copy of this part number
-      const sameItem = items.find(i => i.key === invKey(rec));
-      for (const r of sameItem && sameItem.key.startsWith('pn:') ? sameItem.rows : []) {
-        const c = r.product;
+      // 1.33: the unit is the same in every project's copy of this part number (build 38:
+      // archived projects too). A new product gets it from the active copies.
+      const sameItem = existing ? null : items.find(i => i.key === invKey(rec));
+      const others = existing ? unitCopies.map(c => c.product) : sameItem && sameItem.key.startsWith('pn:') ? sameItem.rows.map(r => r.product) : [];
+      for (const c of others) {
         if (c.id === rec.id || ((c.unit || 'each') === unit && (c.perUnit ?? null) === perUnit)) continue;
         await DB.saveProduct({ id: c.id, partNumber: c.partNumber, description: c.description, unit, perUnit });
       }
+      await doRound();
       if (!existing) { clearTimeout(draftTimer); draftTimer = null; await DB.clearDraft().catch(() => {}); }
       if (fromInv) ss.set('invLastProj', projectId);
       const onDay = when?.dateOnly ? ` on ${fmtDay(toDateInput(new Date(when.at)))}` : '';
@@ -2088,7 +2134,7 @@
     </div>`;
   const histItemHtml = (m, extra = '', p = null) => `
         ${badgeHtml(m)}
-        <div class="grow" style="flex:1;min-width:0">
+        <div class="grow hbody">
           <div class="what">${entryWhat(m, p)}${m.editedAt ? ' <span class="tag">edited</span>' : ''}${extra}</div>
           <div class="when">${esc(fmtWhen(m.at, m.dateOnly))}</div>
           <div class="where">${entryPlaceHtml(m)}</div>
@@ -2143,7 +2189,9 @@
     if (!p) return notFound();
     const [project, moves, { items }] = await Promise.all([DB.getProject(p.projectId), DB.listMovements(id), inventoryItems()]);
     const item = items.find(i => i.key === invKey(p));
-    const others = item ? item.rows.length - 1 : 0;
+    // build 38: an archived product isn't in the Inventory tab's item, so it isn't one of its rows
+    const inItem = !!item?.rows.some(r => r.product.id === p.id);
+    const others = item ? item.rows.length - (inItem ? 1 : 0) : 0;
     const arch = !!project?.archivedAt;   // 1.31: look-only
     setChrome({
       title: project?.name || 'Product', back: `#/p/${p.projectId}`,
@@ -2182,7 +2230,7 @@
       </div>
       ${arch ? '' : actionsHtml(p.stock > 0)}
       ${others > 0 ? `<a class="card row all-link" href="#/inventory/${encodeURIComponent(item.key)}">
-        <div class="grow"><div class="t">In all projects: ${esc(NU(item.total, p))}</div><div class="s">Also in ${plural(others, 'other project')}</div></div>${ICON.chev}</a>` : ''}
+        <div class="grow"><div class="t">${inItem ? 'In all projects' : 'In other projects'}: ${esc(NU(item.total, p))}</div><div class="s">Also in ${plural(others, 'other project')}</div></div>${ICON.chev}</a>` : ''}
       <h2 class="section">History</h2>
       ${rows.length ? `<ul class="card hist">${rows.map(({ m, before, after }) => `
         <li data-id="${m.id}">${histItemHtml(m, '', p)}
@@ -2766,16 +2814,33 @@
       if (prodById[pid]) add(prodById[pid], owner, true);
     }
     // drop progress for products that are gone (deleted or archived)
-    for (const k of Object.keys(draft.rows)) if (!items.has(k)) delete draft.rows[k];
+    draft.recs = draft.recs || {};
+    for (const k of Object.keys(draft.rows)) if (!items.has(k)) { delete draft.rows[k]; delete draft.recs[k]; }
+    // build 38: a check is only good for the number it was checked against. If stock was added,
+    // removed or moved here since, the card goes back to unchecked with a note, so saving the
+    // count can't quietly undo that change.
+    for (const k of Object.keys(draft.rows)) {
+      const it = items.get(k), was = draft.recs[k];
+      if (was != null && DB.q2(was) !== it.rec) { it.stale = { was, counted: draft.rows[k] }; delete draft.rows[k]; delete draft.recs[k]; }
+    }
     const list = [...items.values()].sort((a, b) => natCmp(a.project.name, b.project.name)
       || natCmp(productName(a.product), productName(b.product)) || natCmp(a.owner, b.owner));
-    return { list, draft, projects, products, bucketsBy };
+    // build 38: stock of archived projects that is recorded here. It isn't counted, but the
+    // count page names it so it isn't mistaken for extra stock of an active project.
+    const archProj = Object.fromEntries(data.projects.filter(p => p.archivedAt).map(p => [p.id, p]));
+    const archived = [];
+    for (const p of data.products) {
+      if (!archProj[p.projectId]) continue;
+      for (const b of DB.bucketsOf(movesBy[p.id] || [])) if (b.location === loc && b.qty > 0) archived.push({ project: archProj[p.projectId], product: p, qty: b.qty });
+    }
+    archived.sort((a, b) => natCmp(a.project.name, b.project.name) || natCmp(productName(a.product), productName(b.product)));
+    return { list, draft, projects, products, bucketsBy, archived };
   }
   const isCounted = (draft, it) => typeof draft.rows[it.key] === 'number';
 
   /** The count screen: one card per product (and product owner) at the location. */
   async function viewCount(loc) {
-    const { list, draft, projects, products, bucketsBy } = await countData(loc);
+    const { list, draft, projects, products, bucketsBy, archived } = await countData(loc);
     const save = () => DB.setCountDraft(loc, draft).catch(() => {});
     setChrome({
       title: `Count: ${loc}`, back: listHash('locations', loc),
@@ -2789,6 +2854,9 @@
     const frag = h(`<div class="count-page">
       <p class="cc-hint">Check each product on ${esc(loc)}. Tap <b>✓ Matches</b> if the number is right, or type what is actually there and tap <b>✓ Use</b>. Your progress is kept if you leave.</p>
       <div class="cc-prog"><div class="bar"><i></i></div><b></b></div>
+      ${archived.length ? `<div class="card banner cc-arch"><b>Archived projects also have stock here.</b> It isn't part of this count, so don't count it as extra:
+        <ul>${archived.map(a => `<li>${esc(productName(a.product))}: ${esc(NU(a.qty, a.product))} · ${esc(a.project.name)}</li>`).join('')}</ul>
+        To count it, unarchive the project first.</div>` : ''}
       <div id="ccList"></div>
       <button class="btn wide" data-a="found" style="margin-top:4px">+ Found something else here</button>
       <div class="cc-foot"><button class="btn primary wide" data-a="review">Review and save</button></div>
@@ -2818,6 +2886,7 @@
             ${it.found ? '<div class="s found">Found here</div>' : ''}</div>
           <div class="rec">Recorded<b>${N(it.rec)}</b>${esc(uWord(p, it.rec))}</div>
         </div>
+        ${!done && it.stale ? `<div class="cc-stale">Changed since you checked it: Recorded was ${esc(NU(it.stale.was, p))}, now ${esc(NU(it.rec, p))}. Check it again.</div>` : ''}
         ${done ? `<div class="res"><span>${esc(resText(it))}</span><button type="button" class="link-btn" data-a="change">Change</button></div>`
         : `<form class="ctl" autocomplete="off">
             <button type="submit" class="btn match">✓ Matches</button>
@@ -2829,14 +2898,17 @@
     };
     const wireCard = (el, it) => {
       const ch = el.querySelector('[data-a=change]');
-      if (ch) ch.onclick = () => { const v = draft.rows[it.key]; delete draft.rows[it.key]; save(); redraw(it, v); };
+      if (ch) ch.onclick = () => { const v = draft.rows[it.key]; delete draft.rows[it.key]; delete draft.recs[it.key]; save(); redraw(it, v); };
       const f = el.querySelector('form.ctl');
       if (!f) return;
       const q = f.elements.qty, btn = f.querySelector('.match');
       const label = () => {
         const has = q.value.trim() !== '';
-        btn.textContent = has ? `✓ Use ${N(readQty(q.value, it.product))}` : '✓ Matches';
-        btn.classList.toggle('primary', has);
+        // build 38: Each, Box, Bag and Spool take whole numbers; say so instead of "Use 12" for 12.5
+        const whole = has && !unitOf(it.product).dec && !Number.isInteger(parseFloat(q.value));
+        btn.textContent = whole ? 'Whole numbers only' : has ? `✓ Use ${N(readQty(q.value, it.product))}` : '✓ Matches';
+        btn.disabled = whole;
+        btn.classList.toggle('primary', has && !whole);
       };
       q.oninput = label;
       f.querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
@@ -2850,6 +2922,8 @@
         const n = has ? readQty(q.value, it.product) : it.rec;
         if (n < 0) { toast('Enter 0 or more'); return; }
         draft.rows[it.key] = n;
+        draft.recs[it.key] = it.rec;
+        delete it.stale;
         save(); q.blur(); redraw(it);
       };
       label();
@@ -2881,6 +2955,7 @@
       const k = ckey(r.product.id, r.owner);
       if (!list.some(it => it.key === k)) draft.extra = [...(draft.extra || []), k];
       draft.rows[k] = r.count;
+      draft.recs[k] = bucketsBy[r.product.id].find(b => b.location === loc && b.owner === r.owner)?.qty || 0;
       await save();
       toast(`${productName(r.product)} added to the count`);
       render();
@@ -2896,8 +2971,9 @@
       .sort((a, b) => natCmp(productName(a), productName(b)))
       .map(p => {
         const where = bucketsBy[p.id].filter(b => b.qty > 0);
-        const at = where.length === 1 ? ` (${N(where[0].qty)} at ${where[0].location || NOT_SET})` : where.length ? ` (${N(p.stock)} in ${plural(where.length, 'spot')})` : ' (none in stock)';
-        return `<option value="${esc(p.id)}">${esc(productName(p))}${esc(at)}${p.description && p.partNumber ? ` · ${esc(p.description)}` : ''}</option>`;
+        const at = where.length === 1 ? ` (${NU(where[0].qty, p)} at ${where[0].location || NOT_SET})` : where.length ? ` (${NU(p.stock, p)} in ${plural(where.length, 'spot')})` : ' (none in stock)';
+        const listed = list.some(it => it.product.id === p.id) ? ' · on this count' : '';   // build 38: first, so it isn't cut off
+        return `<option value="${esc(p.id)}">${esc(productName(p))}${listed}${esc(at)}${p.description && p.partNumber ? ` · ${esc(p.description)}` : ''}</option>`;
       }).join('');
     return new Promise((resolve) => {
       sheet(`<h3>Found something else here</h3>
@@ -2945,6 +3021,8 @@
             if (o == null) { toast('Choose or type a product owner'); return; }
             const n = qty();
             if (n < 0) { toast('Enter 0 or more'); return; }
+            // build 38: a product already on the count is changed on its own card, not replaced here
+            if (list.some(it => it.key === ckey(p.id, o))) { toast(`${productName(p)} (${o || NOT_SET}) is already on this count. Use its card.`); return; }
             close();
             resolve({ product: p, owner: o, count: n });
           };
@@ -3816,13 +3894,14 @@
     ? [{ l: m.location || '', o: m.owner || '', q: -m.qty, type: 'moveOut' }, { l: m.toLocation || '', o: m.toOwner || '', q: m.qty, type: 'moveIn' }]
     : isXfer(m) ? [{ l: m.location || '', o: m.owner || '', q: m.delta, type: m.kind === 'xout' ? 'moveOut' : 'moveIn' }]   // 1.30: not added or used
     : [{ l: m.location || '', o: m.owner || '', q: m.delta, type: m.kind === 'count' ? 'count' : m.delta > 0 ? 'in' : 'out' }];
-  const newAcc = () => ({ start: 0, added: 0, used: 0, count: 0, movedIn: 0, movedOut: 0, end: 0, entries: 0, lastUsed: null, _e: new Set() });
+  // build 38: xIn / xOut = the part of movedIn / movedOut that came from or went to another project
+  const newAcc = () => ({ start: 0, added: 0, used: 0, count: 0, movedIn: 0, movedOut: 0, xIn: 0, xOut: 0, end: 0, entries: 0, lastUsed: null, _e: new Set() });
   function addLeg(a, leg, m) {
     if (leg.type === 'in') a.added += leg.q;
     else if (leg.type === 'out') { a.used -= leg.q; if (!a.lastUsed || m.at > a.lastUsed.at) a.lastUsed = m; }
     else if (leg.type === 'count') a.count += leg.q;
-    else if (leg.type === 'moveIn') a.movedIn += leg.q;
-    else a.movedOut -= leg.q;
+    else if (leg.type === 'moveIn') { a.movedIn += leg.q; if (isXfer(m)) a.xIn = DB.q2(a.xIn + leg.q); }
+    else { a.movedOut -= leg.q; if (isXfer(m)) a.xOut = DB.q2(a.xOut - leg.q); }
     a._e.add(m.id); a.entries = a._e.size;
   }
 
@@ -3924,9 +4003,10 @@
       const a = byProd.get(p.id);
       if (!a || !keep(a)) continue;
       const k = keyOf(p);
-      if (!simple.has(k)) simple.set(k, { key: k, product: p, added: 0, used: 0, end: 0, low: false, projects: [], places: new Map(), copies: 0, levels: [] });
+      if (!simple.has(k)) simple.set(k, { key: k, product: p, added: 0, used: 0, end: 0, count: 0, xIn: 0, xOut: 0, low: false, projects: [], places: new Map(), copies: 0, levels: [] });
       const o = simple.get(k);
-      o.added += a.added; o.used += a.used; o.end += a.end; o.copies++;
+      o.added = DB.q2(o.added + a.added); o.used = DB.q2(o.used + a.used); o.end = DB.q2(o.end + a.end); o.copies++;
+      o.count = DB.q2(o.count + a.count); o.xIn = DB.q2(o.xIn + a.xIn); o.xOut = DB.q2(o.xOut + a.xOut);   // build 38
       if (lowOn(p)) o.low = true;
       const lv = p.lowStockAt ?? null;
       if (a.end || lowOn(p) || lv != null) o.projects.push([pName[p.projectId], a.end, lowOn(p), lv]);
@@ -4053,7 +4133,12 @@
         <div><b class="${t.used ? 'out-txt' : ''}">${minusN(t.used)}</b><span>Used</span></div>
         ${showStock ? `<div><b>${N(t.end)}</b><span>In stock</span></div>` : ''}
       </div>
-      ${t.count ? `<div class="rg-extra">Count corrections ${signed(t.count)}</div>` : ''}
+      ${(() => {   // build 38: moves to and from other projects too, so the totals add up
+        const x = [t.count ? `Count corrections ${signed(t.count)}` : ''];
+        if (!many || t.xIn !== t.xOut) x.push(t.xOut ? `Moved to other projects −${N(t.xOut)}` : '', t.xIn ? `Moved from other projects +${N(t.xIn)}` : '');
+        const txt = x.filter(Boolean).join(' · ');
+        return txt ? `<div class="rg-extra">${txt}</div>` : '';
+      })()}
       ${mixedUnits ? `<p class="hint">These add up every product's numbers, whatever its unit (boxes, feet…). See each product below for its own unit.</p>` : ''}
       ${showStock ? '' : `<p class="hint">In stock is left out while a team member is picked, because stock isn't owned by a team member.</p>`}`;
     // 1.18: the Added, Used and In stock columns each have a checkbox
@@ -4072,9 +4157,15 @@
           const goTo = o.copies > 1 || many ? `#/inventory/${encodeURIComponent(invKey(o.product))}` : `#/i/${o.product.id}`;
           const line = (label, val, cls = '') => `<div class="kv"><span>${label}</span><b class="${cls}">${val}</b></div>`;
           const u = (n) => esc(NU(n, o.product));   // 1.33: "14 boxes"
+          // build 38: count corrections and moves to or from other projects, so the lines add up
+          // (in All projects a move between two of the projects is inside the report: left out)
+          const xShow = !many || o.xIn !== o.xOut;
           const lines = [
             cA ? line('Added', u(o.added)) : '',
             cU ? line('Used', u(o.used)) : '',
+            (cA || cU) && xShow && o.xOut ? line('Moved to other projects', `−${u(o.xOut)}`) : '',
+            (cA || cU) && xShow && o.xIn ? line('Moved from other projects', `+${u(o.xIn)}`) : '',
+            (cA || cU) && o.count ? line('Count corrections', `${o.count > 0 ? '+' : '−'}${u(Math.abs(o.count))}`) : '',
             cE ? line('In stock', `${u(o.end)}${o.low && !many ? ' ⚠' : ''}`, o.low && !many ? 'warn' : '') : '',
             cL ? line('Low at', o.lowAt != null ? u(o.lowAt) : o.levels.length ? 'set in each project' : '–') : '',
             cR ? line('Left before low', leftTxt(o.left), o.left != null && o.left <= 0 ? 'warn' : '') : '',
@@ -4353,18 +4444,24 @@
       if (!legs.length) continue;
       // without a place filter both legs of a move match; count the move once
       const ways = new Set(legs.map(g => g.type));
-      found.push({ m, p, legs: m.kind === 'move' && legs.length === 2 ? [legs[0]] : legs, ways });
+      // build 38: with no Storage Location or Product Owner picked, a move between places (or,
+      // in All projects, between two of the projects) keeps the stock inside what is searched,
+      // so it is listed but not counted as taken or brought in
+      const internal = st.loc === ALL && st.own === ALL && (m.kind === 'move'
+        || (isXfer(m) && !st.proj && pName[m.peerProjectId] != null && !archived.has(m.peerProjectId)));
+      found.push({ m, p, legs: m.kind === 'move' && legs.length === 2 ? [legs[0]] : legs, ways, internal });
     }
     found.sort((a, b) => b.m.at.localeCompare(a.m.at) || (b.m.createdAt || '').localeCompare(a.m.createdAt || ''));
     // By product: one row per part number (and per project when one project is picked)
     const byProd = new Map();
     for (const f of found) {
       const k = invKey(f.p);
-      if (!byProd.has(k)) byProd.set(k, { product: f.p, n: { in: 0, out: 0, moveOut: 0, moveIn: 0, count: 0 }, projects: new Map() });
+      if (!byProd.has(k)) byProd.set(k, { product: f.p, n: { in: 0, out: 0, moveOut: 0, moveIn: 0, count: 0 }, inner: { moveOut: 0, moveIn: 0 }, projects: new Map() });
       const row = byProd.get(k);
       for (const t of f.ways) {
         const q2 = f.m.kind === 'move' ? f.m.qty : t === 'count' ? f.m.delta : Math.abs(f.m.delta);
-        row.n[t] += q2;
+        row.n[t] = DB.q2(row.n[t] + q2);
+        if (f.internal && t in row.inner) row.inner[t] = DB.q2(row.inner[t] + q2);
         if (t !== 'count') row.projects.set(pName[f.m.projectId], (row.projects.get(pName[f.m.projectId]) || 0) + q2);
       }
     }
@@ -4446,7 +4543,10 @@
       const cols = ACT_KINDS.filter(k => st.kinds[k[0]] && r.rows.some(x => x.n[k[0]]));
       const flow = cols.filter(k => k[0] !== 'count');
       const sameWay = flow.length > 1 && flow.every(k => ['out', 'moveOut'].includes(k[0])) || flow.length > 1 && flow.every(k => ['in', 'moveIn'].includes(k[0]));
-      const units = DB.q2(r.rows.reduce((a, x) => a + flow.reduce((b, k) => b + x.n[k[0]], 0), 0));
+      // build 38: moves that stay inside the search (see findActivity) aren't taken or brought in
+      const net = (x, k) => DB.q2(x.n[k] - (x.inner[k] || 0));
+      const units = DB.q2(r.rows.reduce((a, x) => a + flow.reduce((b, k) => b + net(x, k[0]), 0), 0));
+      const innerAny = r.rows.some(x => flow.some(k => x.inner[k[0]]));
       // 1.33: totals across products only add up when they share one unit
       const oneUnit = new Set(r.rows.map(x => unitOf(x.product).key)).size === 1 ? r.rows[0]?.product : null;
       // the total line follows the columns that have numbers: all taken out, or all brought in
@@ -4490,9 +4590,10 @@
                 ${unitLineHtml(x.product)}
                 ${many && x.projects.size ? `<div class="rp-ds">${[...x.projects].sort((a, b) => nat(a[0], b[0])).map(([n, q]) => `${esc(n)}${x.projects.size > 1 && oneWay ? ` ${q}` : ''}`).join(' · ')}</div>` : ''}</td>
                 ${cols.map(k => `<td class="n ${x.n[k[0]] ? '' : 'zero'}">${k[0] === 'count' && x.n.count ? signed(x.n.count) : N(x.n[k[0]])}</td>`).join('')}
-                ${sameWay ? `<td class="n"><b>${N(DB.q2(flow.reduce((b, k) => b + x.n[k[0]], 0)))}</b></td>` : ''}</tr>`).join('')}
+                ${sameWay ? `<td class="n"><b>${N(DB.q2(flow.reduce((b, k) => b + net(x, k[0]), 0)))}</b></td>` : ''}</tr>`).join('')}
               ${r.rows.length > 1 && oneUnit ? `<tr class="tot"><td>All products</td>${cols.map(k => { const s = DB.q2(r.rows.reduce((a, x) => a + x.n[k[0]], 0)); return `<td class="n">${k[0] === 'count' && s ? signed(s) : N(s)}</td>`; }).join('')}${sameWay ? `<td class="n">${N(units)}</td>` : ''}</tr>` : ''}
             </tbody></table></div>
+          ${innerAny && (oneWay || sameWay) ? `<p class="hint">${st.proj ? 'Moves between storage locations' : 'Moves between storage locations and between projects'} aren't counted in the ${sameWay ? 'Total' : 'total'}, because the stock stays in ${st.proj ? 'the project' : 'your projects'}. Pick a Storage Location to see what left it.</p>` : ''}
           <h2 class="section">Entries (${r.found.length})</h2>
           <ul class="card hist act-list">${days.map(dd => `<li class="act-day">${esc(dayName(dd.d))}</li>${dd.items.map(({ m, p }) => `
             <li data-p="${esc(p.id)}">${histItemHtml(m, ` · ${esc(productName(p))}`, p).replace(/<div class="when">[^<]*<\/div>/, `<div class="when">${m.dateOnly ? '' : `${esc(new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} · `}${esc(r.pName[m.projectId])}</div>`)}</li>`).join('')}`).join('')}</ul>
@@ -4519,7 +4620,7 @@
       const rows = [[info.title, info.projLabel, info.dateLbl, ...info.bits], [], ['By product'],
         ['Part number', 'Description', 'Unit', ...(!st.proj ? ['Projects'] : []), ...info.cols.map(k => k[2]), ...(info.sameWay ? ['Total'] : [])]];
       for (const x of r.rows) rows.push([x.product.partNumber || '', x.product.description || '', unitOf(x.product).one, ...(!st.proj ? [[...x.projects].map(([n, q]) => `${n}: ${q}`).join('; ')] : []),
-        ...info.cols.map(k => x.n[k[0]]), ...(info.sameWay ? [info.cols.filter(k => k[0] !== 'count').reduce((b, k) => b + x.n[k[0]], 0)] : [])]);
+        ...info.cols.map(k => x.n[k[0]]), ...(info.sameWay ? [DB.q2(info.cols.filter(k => k[0] !== 'count').reduce((b, k) => b + x.n[k[0]] - (x.inner[k[0]] || 0), 0))] : [])]);
       rows.push([], ['Entries'], ['Date', 'Time', 'Project', 'Part number', 'Description', 'Unit', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Note', 'Edited']);
       for (const { m, p } of r.found) {
         const d = new Date(m.at);
@@ -4575,13 +4676,16 @@
       for (const p of r.reorder) sum.push([pn(p), ds(p), un(p), ...(many ? [r.pName[p.projectId]] : []), p.stock, p.lowStockAt]);
     }
     if (anyData && secs.totals) {
-      sum.push([], ['Totals'], ['Added', 'Used', ...(showStock ? ['In stock'] : []), 'Count corrections']);
-      sum.push([r.total.added, r.total.used, ...(showStock ? [r.total.end] : []), r.total.count]);
+      sum.push([], ['Totals'], ['Added', 'Used', ...(showStock ? ['In stock'] : []), 'Count corrections', 'Moved to other projects', 'Moved from other projects']);
+      const xt = !many || r.total.xIn !== r.total.xOut;   // build 38
+      sum.push([DB.q2(r.total.added), DB.q2(r.total.used), ...(showStock ? [DB.q2(r.total.end)] : []), DB.q2(r.total.count), xt ? r.total.xOut : 0, xt ? r.total.xIn : 0]);
     }
     if (anyData && secs.stock) {
       const cA = secs.colAdded, cU = secs.colUsed, cE = secs.colEnd && showStock, cL = secs.colLow, cR = secs.colLeft && showStock, cP = many && (cE || cL || cR);
-      sum.push([], ['Stock on hand'], ['Part number', 'Description', 'Unit', ...(cA ? ['Added'] : []), ...(cU ? ['Used'] : []), ...(cE ? ['In stock', 'Low'] : []), ...(cL ? ['Low at'] : []), ...(cR ? ['Left before low'] : []), ...(cP ? ['Projects'] : []), ...(secs.locs ? ['Storage locations'] : [])]);
-      for (const o of r.simple) sum.push([pn(o.product), ds(o.product), un(o.product), ...(cA ? [o.added] : []), ...(cU ? [o.used] : []), ...(cE ? [o.end, o.low ? 'Yes' : ''] : []),
+      const cX = cA || cU;   // build 38: count corrections and moves to/from other projects
+      sum.push([], ['Stock on hand'], ['Part number', 'Description', 'Unit', ...(cA ? ['Added'] : []), ...(cU ? ['Used'] : []), ...(cX ? ['Count corrections', 'Moved to other projects', 'Moved from other projects'] : []), ...(cE ? ['In stock', 'Low'] : []), ...(cL ? ['Low at'] : []), ...(cR ? ['Left before low'] : []), ...(cP ? ['Projects'] : []), ...(secs.locs ? ['Storage locations'] : [])]);
+      for (const o of r.simple) sum.push([pn(o.product), ds(o.product), un(o.product), ...(cA ? [o.added] : []), ...(cU ? [o.used] : []),
+        ...(cX ? [o.count, ...(!many || o.xIn !== o.xOut ? [o.xOut, o.xIn] : [0, 0])] : []), ...(cE ? [o.end, o.low ? 'Yes' : ''] : []),
         ...(cL ? [o.lowAt != null ? o.lowAt : o.levels.length ? 'By project' : ''] : []), ...(cR ? [o.left ?? ''] : []),
         ...(cP ? [o.projects.map(([n, q, lo, lv]) => `${n}: ${q}${(cL || cR) && lv != null ? ` (low at ${lv})` : ''}${lo ? ' (low)' : ''}`).join('; ')] : []),
         ...(secs.locs ? [[...o.places].map(([l, q]) => `${orName(l)}: ${q}`).join('; ')] : [])]);
@@ -4843,13 +4947,13 @@
         `<b>In another project?</b> Tap <b>Use its description and photos</b> to fill them in.`,
         `<b>If the app gets closed:</b> the form saves as you type. Open it again (or tap <b>Open it</b> on the message that pops up) and it is filled back in, photos included. Tap <b>Start over</b> to clear it.`]],
       ['Units (each, box, feet…)', [
-        `Every product is counted in one unit. Pick it in the <b>Unit</b> dropdown on <b>Add inventory</b>: Each, Feet, Meters, Box, Bag or Spool. New products start as <b>Each</b>.`,
+        `Every product is counted in one unit. Pick it in the <b>Unit</b> dropdown on <b>Add inventory</b> (A to Z): Bag, Box, Each, Feet, Meters or Spool. New products start as <b>Each</b>.`,
         `<b>Need another unit?</b> Pick <b>+ Add a new unit…</b> and type its name, like Roll or Case. It stays in the dropdown for next time.`,
         `<b>Feet, meters and units you add</b> can have decimals, like 12.5. Each, Box, Bag and Spool are whole numbers.`,
         `<b>Box:</b> fill in <b>How many in one box?</b> if you like. The product shows <b>Box of 100</b> as a reminder. Counts stay in boxes.`,
         `The unit shows next to every number: lists, product pages, Add, Remove and Move, History, Reports and the spreadsheets (in a <b>Unit</b> column).`,
         `A part number has the same unit in every project. A part number already in another project brings its unit with it.`,
-        `<b>Change it:</b> on the product page tap <b>⋮</b> › <b>Edit product and photos</b>. The numbers stay the same, only what they count changes, in every project.`,
+        `<b>Change it:</b> on the product page tap <b>⋮</b> › <b>Edit product and photos</b>. The numbers stay the same, only what they count changes, in every project (archived ones too). Changing Feet or Meters to Each, Box, Bag or Spool offers to round any decimals, saved as Count corrections.`,
         `Because boxes, feet and rolls don't add up, lists show how many products, not a total of everything. Report totals add every product's numbers and say so when the units are mixed.`]],
       ['Barcodes and labels', [
         `<b>Scan barcode:</b> point the camera at the barcode or QR code. The phone buzzes when it reads it.`,
@@ -4894,7 +4998,7 @@
         `A past date can't take stock from a spot before it got there. If you see that message, pick a later date, or change the date the stock was added (tap that entry in History, then <b>Edit</b>).`,
         `<b>Move</b> takes stock from one storage location or product owner to another (for example Bin A to the truck, or to a new owner). The total stays the same; History shows one "Moved" entry.`,
         `<b>Move to another project</b> (leftover stock going to a new job): in <b>Move</b>, under <b>Move to</b>, pick the <b>Project</b>, then the storage location and product owner there. If the product isn't in that project yet, it's added there with the same description, photos and barcode (the low-stock warning starts off).`,
-        `A move between projects shows in both Histories: "Moved 10 to Eastside" in one and "Moved 10 from Westgate" in the other. Tap either one to see both ends. <b>Edit</b>, <b>Delete</b> and <b>Undo</b> change both projects. Reports count it as moved out and moved in, not as added or used.`,
+        `A move between projects shows in both Histories: "Moved 10 to Eastside" in one and "Moved 10 from Westgate" in the other. Tap either one to see both ends. <b>Edit</b>, <b>Delete</b> and <b>Undo</b> change both projects. Reports count it as moved out and moved in, not as added or used: a one-project report shows <b>Moved to other projects</b> and <b>Moved from other projects</b> under each product and in the Totals.`,
         `Each form shows the stock there and the total after the change.`,
         `Add, Remove, Move and Correct stock count ask which <b>Team Member</b> is doing it. Pick a name or choose <b>+ New team member…</b>. Your last pick is filled in next time.`,
         `Made a mistake? Tap <b>Undo</b> at the bottom right after saving.`]],
@@ -4924,12 +5028,13 @@
       ['Counting a storage location', [
         `Use this to check everything on one shelf, bin or truck at once.`,
         `<b>Start:</b> tap <b>Lists</b> › <b>Storage Locations</b>, tap the location, then <b>✓ Count everything here</b>. Or on the <b>Inventory</b> tab tap <b>⋮</b> › <b>Count a storage location</b> and pick it.`,
-        `You see every product recorded there, from all projects that aren't archived, grouped by project. Each card shows the <b>Recorded</b> number.`,
+        `You see every product recorded there, from all projects that aren't archived, grouped by project. Each card shows the <b>Recorded</b> number. Stock of archived projects on that spot is listed at the top but isn't counted.`,
         `<b>Right number?</b> Tap <b>✓ Matches</b>. The card turns green.`,
         `<b>Different?</b> Type what is actually there (or use <b>−</b> and <b>+</b>), then tap <b>✓ Use</b>. The card turns orange and shows how many more or fewer.`,
         `Made a mistake? Tap <b>Change</b> on the card.`,
+        `If stock is added, removed or moved there after you checked a card, the card goes back to unchecked and says <b>Changed since you checked it</b>. Check it again.`,
         `The bar at the top shows how many you've checked. You can leave and come back later: the button then says <b>✓ Continue counting</b>. To throw the count away, tap <b>⋮</b> › <b>Start over</b>.`,
-        `<b>Something here that the app has somewhere else?</b> Tap <b>+ Found something else here</b>, pick the project, product and product owner, and enter how many are here. Not in the app at all? Use <b>Add inventory</b>.`,
+        `<b>Something here that the app has somewhere else?</b> Tap <b>+ Found something else here</b>, pick the project, product and product owner, and enter how many are here. Products already on the count say <b>on this count</b>: change those on their card. Not in the app at all? Use <b>Add inventory</b>.`,
         `Tap <b>Review and save</b>. You see only the changes (like 24 → 22 each), pick <b>Who counted?</b>, check the note, and tap <b>Save count</b>. Nothing changes before that.`,
         `Each difference is saved as a Count correction in History, Find activity and Reports. Products you didn't check stay as they were.`,
         `The location page then shows <b>Last counted</b>, who did it and how many were corrected.`]],
@@ -4951,6 +5056,7 @@
         `Pick a <b>Storage Location</b>, <b>Project</b> and <b>Dates</b>, or type a part number, description or note in <b>Search</b>. <b>More filters</b> has Product Owner, Team Member and Product.`,
         `Example: to see what was taken from the office, leave <b>Removed</b> and <b>Moved out</b> on and pick <b>Office</b>.`,
         `Results show the total, a <b>By product</b> table and every entry by day. Tap an entry to open the product.`,
+        `With no Storage Location picked, moves between storage locations (and, in All projects, between projects) are listed but not counted as taken, because the stock is still yours.`,
         `Tap <b>Preview</b>, then <b>Print / save PDF</b> or <b>Share spreadsheet</b> to send it.`,
         `It remembers your last search. Tap <b>Start over</b> to clear it.`,
         `You can also open it from a storage location, product owner or team member on the <b>Lists</b> tab.`]],

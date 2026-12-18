@@ -184,6 +184,11 @@ h2.section { font-size: 15px; text-transform: uppercase; letter-spacing: .04em; 
 .hist .note { margin-top: 2px; white-space: pre-wrap; word-break: break-word; }
 .hist .bal { flex: none; color: var(--muted); font-size: 14px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .hist .bal b { color: var(--text); }
+/* build 38: long entries (decimals, moves between projects) keep the text readable: when the
+   text would get narrower than ~170px, the before → after numbers drop to their own line */
+.hist li { flex-wrap: wrap; row-gap: 2px; }
+.hist .hbody { flex: 1 1 0; min-width: 170px; }
+.hist .bal { margin-left: auto; }
 
 /* add / remove / edit form */
 .preview { margin: -4px 2px 14px; color: var(--muted); font-size: 15px; }
@@ -919,6 +924,13 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .cc .top .grow { min-width: 0; flex: 1; }
 .cc .t { font-weight: 700; overflow-wrap: anywhere; }
 .cc .s { font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+/* build 38: the stock here changed after this card was checked */
+.cc-stale { margin-top: 8px; padding: 8px 10px; border-radius: 10px; font-size: 14px; font-weight: 600;
+  background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line); }
+.cc .match:disabled { opacity: .6; }
+.cc-arch { font-size: 14px; margin-bottom: 10px; }
+.round-list { margin: 0 0 10px; padding-left: 20px; font-size: 15px; }
+.cc-arch ul { margin: 6px 0; padding-left: 20px; }
 .cc .s.found { color: var(--accent); font-weight: 600; }
 .cc .rec { font-size: 13px; color: var(--muted); text-align: right; white-space: nowrap; flex: none; }
 .cc .rec b { display: block; font-size: 19px; color: var(--text); font-variant-numeric: tabular-nums; }
