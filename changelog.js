@@ -4,6 +4,15 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.35', build: 39, date: '2026-12-18',
+    title: 'Turn off low-stock warnings',
+    changes: [
+      'New switch in Settings › App › Low-stock warnings. Turn it off to hide every Low tag, the "n low" counts on Projects, the Low button, the Low stock popup after Remove and the Reorder list in Reports. Each product\'s warning number is kept, so turning it back on brings everything back.',
+      'Each product has its own switch too: open the product, tap Low-stock warning, and switch off Warn when it runs low. The row then says Off, and the number you set is kept for later.',
+      'On an Inventory tab product page, that switch turns the warning off in every project at once.',
+    ],
+  },
+  {
     version: '1.34', build: 38, date: '2026-12-18',
     title: 'Fixes from the review of the last updates',
     changes: [

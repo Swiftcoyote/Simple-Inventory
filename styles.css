@@ -950,3 +950,8 @@ html.previewing .lowbox { background: #fff; border: 2px solid var(--out); }
 .rv-row:last-child { border-bottom: 0; }
 .rv-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .rv-row .d { font-weight: 700; white-space: nowrap; color: var(--warn); }
+
+/* Build 39: the per-product switch in the Low-stock warning sheet */
+.low-switch { margin: 0 0 12px; }
+.low-nums.off { opacity: .45; }
+.switch-row .s { display: block; -webkit-line-clamp: unset; }
