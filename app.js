@@ -29,6 +29,37 @@
   // Build 39: Settings › App › Low-stock warnings switch (on unless switched off).
   const lowPrefs = { on: () => ls.get('lowWarn') !== 'off', set: (on) => { ls.set('lowWarn', on ? 'on' : 'off'); DB.setWarnings(on); } };
   DB.setWarnings(lowPrefs.on());
+  // Build 40: Settings › App › Appearance. 'auto' follows the phone's light/dark setting.
+  const LOOKS = [
+    ['auto', 'Match phone (light or dark)'],
+    ['light', 'Light'],
+    ['dark', 'Dark'],
+    ['contrast', 'High contrast (for bright sun)'],
+  ];
+  const COLOURS = [
+    ['blue', 'Blue', '#1f6feb'],
+    ['teal', 'Teal', '#0b7a83'],
+    ['purple', 'Purple', '#7537e0'],
+    ['orange', 'Orange', '#c2410c'],
+    ['graphite', 'Graphite', '#39424f'],
+  ];
+  const lookPrefs = {
+    get: () => { const v = ls.get('look'); return LOOKS.some(l => l[0] === v) ? v : 'auto'; },
+    colour: () => { const v = ls.get('colour'); return COLOURS.some(c => c[0] === v) ? v : 'blue'; },
+    apply: () => {
+      const v = lookPrefs.get(), c = lookPrefs.colour();
+      const root = document.documentElement;
+      if (v === 'auto') delete root.dataset.theme; else root.dataset.theme = v;
+      if (c === 'blue') delete root.dataset.accent; else root.dataset.accent = c;
+      const dark = v === 'dark' || (v === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+      const meta = document.querySelector('meta[name=theme-color]');
+      if (meta) meta.content = v === 'contrast' ? '#ffffff' : dark ? '#0f1216' : '#f4f6fa';
+    },
+    set: (v) => { ls.set('look', v); lookPrefs.apply(); },
+    setColour: (c) => { ls.set('colour', c); lookPrefs.apply(); },
+  };
+  lookPrefs.apply();
+  try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => lookPrefs.apply()); } catch {}
   // 1.23: the online barcode lookup was removed; forget its old settings.
   try { localStorage.removeItem('lookupOn'); localStorage.removeItem('lookupRelay'); } catch {}
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -4811,6 +4842,17 @@
           <div class="grow"><div class="t">How to use the app</div><div class="s">Every screen, step by step: adding, scanning, stock, Lists, Reports, backups</div></div>${ICON.chev}
         </a>
       </div>
+      <h2 class="section">Appearance</h2>
+      <div class="card appear">
+        <label class="lbl" for="lookSel">Theme</label>
+        <select id="lookSel" class="input" name="look">${LOOKS.map(([k, t]) => `<option value="${k}" ${lookPrefs.get() === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <div class="gap"></div>
+        <div class="lbl">Colour</div>
+        <div class="swatches" role="radiogroup" aria-label="Colour">${COLOURS.map(([k, t, hex]) => `
+          <label class="swatch"><input type="radio" name="colour" value="${k}" ${lookPrefs.colour() === k ? 'checked' : ''}><i style="background:${hex}"></i>${t}</label>`).join('')}
+        </div>
+        <p class="s">Used for buttons, links and the tab you're on. Green for Add and red for Remove always stay the same.</p>
+      </div>
       <h2 class="section">Warnings</h2>
       <div class="list">
         <label class="card row switch-row">
@@ -4898,6 +4940,12 @@
       ls.set('backupReminder', e.target.checked ? 'on' : 'off');
       toast(e.target.checked ? 'Backup reminder on' : 'Backup reminder off');
     };
+    const lk = frag.querySelector('[name=look]');
+    if (lk) lk.onchange = (e) => { lookPrefs.set(e.target.value); toast(`Theme: ${LOOKS.find(l => l[0] === e.target.value)[1]}`); };
+    frag.querySelectorAll('[name=colour]').forEach(r => r.onchange = (e) => {
+      lookPrefs.setColour(e.target.value);
+      toast(`Colour: ${COLOURS.find(c => c[0] === e.target.value)[1]}`);
+    });
     const lw = frag.querySelector('[name=lowWarn]');
     if (lw) lw.onchange = (e) => {
       const on = e.target.checked;
@@ -5131,6 +5179,12 @@
         `Person next to you? Tap <b>Show QR code</b> and have them point their camera at it.`,
         `They open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app.`,
         `Each person gets their own separate copy. Nothing you add shows on their phone, and nothing is synced.`]],
+      ['Appearance: theme and colour', [
+        `Go to <b>Settings</b> › <b>App</b> › <b>Appearance</b>.`,
+        `<b>Theme</b>: pick <b>Match phone</b> (light or dark, like your phone), <b>Light</b>, <b>Dark</b> or <b>High contrast</b>.`,
+        `<b>High contrast</b> is for bright sun on site: black text on white, thick outlines and bold text.`,
+        `<b>Colour</b>: tap <b>Blue</b>, <b>Teal</b>, <b>Purple</b>, <b>Orange</b> or <b>Graphite</b>. It colours buttons, links and the tab you're on. Green for Add and red for Remove always stay the same.`,
+        `Your choice is kept on this phone, and printed reports are not affected.`]],
       ['Updates and your data', [
         `The app checks for updates when you open it. It refreshes once by itself and shows <b>What's New</b> (also in Settings › <b>App</b>). Your data is not affected.`,
         `The version and build are in Settings › <b>App</b>, under <b>About</b>.`,
