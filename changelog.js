@@ -4,6 +4,17 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.36', build: 40, date: '2026-12-20',
+    title: 'Appearance: themes and colours',
+    changes: [
+      'New Appearance section in Settings › App.',
+      'Theme: Match phone (light or dark, like your phone), Light, Dark, or High contrast.',
+      'High contrast is made for bright sun on site: black text on white, thick outlines, bold text and deeper colours.',
+      'Colour: pick Blue, Teal, Purple, Orange or Graphite for buttons, links and the tab you\'re on. Green for Add and red for Remove always stay the same.',
+      'The bar at the top of your phone now matches the theme.',
+    ],
+  },
+  {
     version: '1.35', build: 39, date: '2026-12-18',
     title: 'Turn off low-stock warnings',
     changes: [
