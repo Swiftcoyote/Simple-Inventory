@@ -92,6 +92,8 @@
   };
   /** A number with thousands commas, e.g. 10553 → 10,553 (1.28). For screens only, never CSV. */
   const N = (n) => typeof n === 'number' && isFinite(n) ? n.toLocaleString('en-US') : String(n ?? '');
+  /** "removed or moved out", "added, removed or moved in". */
+  const orList = (a) => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} or ${a[a.length - 1]}`;
   const signed = (n) => `${n > 0 ? '+' : '−'}${N(Math.abs(n))}`;
   // 1.30: project names, so a move between projects can name the other project.
   let PNAME = {};
@@ -103,7 +105,7 @@
     : m.kind === 'xout' ? `Moved to ${otherProj(m)}` : m.kind === 'xin' ? `Moved from ${otherProj(m)}` : m.delta > 0 ? 'Added' : 'Removed';
   /** "Added 5", "Moved 10 to Eastside" (HTML). */
   // 1.33: p (the product) adds its unit: "Added 4 boxes".
-  const qWords = (n, p) => p ? `${N(n)} ${uWord(p, n)}` : N(n);
+  const qWords = (n, p) => p ? NU(n, p) : N(n);
   const entryWhat = (m, p) => isXfer(m) ? `Moved ${qWords(mvQty(m), p)} ${m.kind === 'xout' ? 'to' : 'from'} ${esc(otherProj(m))}` : `${moveLabel(m)} ${qWords(mvQty(m), p)}`;
   const badgeHtml = (m) => `<div class="d ${isMv(m) ? 'mv' : m.delta > 0 ? 'in' : 'out'}">${isMv(m) ? `⇄${N(mvQty(m))}` : signed(m.delta)}</div>`;
   /** For CSV: [quantity, from location, from owner, to location, to owner] of an entry. */
@@ -137,8 +139,10 @@
     return { key: k, name: k, one: w, many: pluralWord(w), dec: true, custom: true };
   };
   const uWord = (p, n) => n === 1 ? unitOf(p).one : unitOf(p).many;
-  /** "14 boxes", "630 ft", "24 each". */
-  const NU = (n, p) => `${N(n)} ${uWord(p, n)}`;
+  /** "14 boxes", "630 ft", "24" (build 41: Each is left out of sentences: "Moved 3"). */
+  const NU = (n, p) => `${N(n)}${uTail(p, n)}`;
+  /** The unit after a number in a sentence, with its space: " boxes", " ft", or '' for Each. */
+  const uTail = (p, n) => unitOf(p).key === 'each' ? '' : ` ${uWord(p, n)}`;
   /** Title-case word for labels: "Boxes removed", "Feet added". */
   const uCap = (p) => { const u = unitOf(p); const w = u.key === 'ft' ? 'Feet' : u.key === 'm' ? 'Meters' : u.key === 'each' ? 'Quantity' : u.many; return w[0].toUpperCase() + w.slice(1); };
   /** "Box of 100", or '' (the reminder only shows on boxes). */
@@ -182,43 +186,65 @@
   function hideToast() { clearTimeout(toastTimer); $toast.hidden = true; }
 
   // ---------- bottom sheet ----------
-  function sheet(innerHtml, onMount, { still = false } = {}) {
+  // Build 41: everything in #sheetRoot (sheets, camera, scanner, photo viewer) has _dismiss(),
+  // which closes it properly (the camera stops). The phone's Back button uses it too.
+  // onDismiss runs when a sheet is closed without picking a button.
+  function dismissAll() { for (const el of [...$sheetRoot.children]) if (el._dismiss) el._dismiss(); else el.remove(); }
+  function sheet(innerHtml, onMount, { still = false, onDismiss = null } = {}) {
     hideToast();
     const node = h(`<div class="backdrop ${still ? 'still' : ''}"><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${innerHtml}</div></div>`);
     const back = node.firstElementChild;
     const close = () => back.remove();
-    back.addEventListener('click', (e) => { if (e.target === back) close(); });
-    $sheetRoot.replaceChildren(back);
+    back._dismiss = () => { close(); onDismiss?.(); };
+    back.addEventListener('click', (e) => { if (e.target === back) back._dismiss(); });
+    dismissAll();
+    $sheetRoot.append(back);
     onMount?.(back.querySelector('.sheet'), close);
     return close;
   }
 
-  function confirmSheet(title, body, okLabel = 'Delete') {
+  function confirmSheet(title, body, okLabel = 'Delete', noLabel = 'Cancel') {
     return new Promise((resolve) => {
       sheet(`<h3>${esc(title)}</h3><p class="desc">${esc(body)}</p>
-        <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn out" data-a="ok">${esc(okLabel)}</button></div>`,
+        <div class="actions"><button class="btn" data-a="no">${esc(noLabel)}</button><button class="btn out" data-a="ok">${esc(okLabel)}</button></div>`,
         (el, close) => {
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(false); };
           el.querySelector('[data-a=ok]').onclick = () => { close(); resolve(true); };
-        });
+        }, { onDismiss: () => resolve(false) });
     });
   }
 
-  function textSheet(title, { value = '', placeholder = '', label = 'Save', multiline = false } = {}) {
+  /** check(v): a warning to show under the box, or ''. The person can fix the text or save it anyway. */
+  function textSheet(title, { value = '', placeholder = '', label = 'Save', multiline = false, check = null } = {}) {
     return new Promise((resolve) => {
       const field = multiline
         ? `<textarea class="input" name="v" placeholder="${esc(placeholder)}">${esc(value)}</textarea>`
         : `<input class="input" name="v" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" enterkeyhint="done">`;
-      sheet(`<h3>${esc(title)}</h3><form>${field}
+      sheet(`<h3>${esc(title)}</h3><form>${field}<p class="hint warn-txt" data-warn hidden></p>
         <div class="actions"><button type="button" class="btn" data-a="no">Cancel</button><button class="btn primary">${esc(label)}</button></div></form>`,
         (el, close) => {
           const f = el.querySelector('form');
           const inp = f.elements.v;
           setTimeout(() => inp.focus(), 50);
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(null); };
-          f.onsubmit = (e) => { e.preventDefault(); close(); resolve(inp.value.trim()); };
+          const okd = warnOnce(f, check);
+          f.onsubmit = (e) => { e.preventDefault(); const v = inp.value.trim(); if (!okd(v)) return; close(); resolve(v); };
         });
     });
+  }
+
+  /** Shows check(v)'s warning in the form's [data-warn] line the first time a value is saved.
+   *  Saving the same value again goes ahead. */
+  function warnOnce(f, check) {
+    let seen = null;
+    const p = f.querySelector('[data-warn]'), b = f.querySelector('.btn.primary'), label = b.textContent;
+    f.addEventListener('input', () => { p.hidden = true; b.textContent = label; seen = null; });
+    return (v) => {
+      const msg = check && v !== seen ? check(v) : '';
+      if (!msg) return true;
+      seen = v; p.textContent = msg; p.hidden = false; b.textContent = 'Use it anyway';
+      return false;
+    };
   }
 
   function menuSheet(title, items, desc = '') {
@@ -255,6 +281,23 @@
     [NAMES, PNAME] = await Promise.all([DB.listNames().catch(() => NAMES), DB.projectNames().catch(() => PNAME)]);
   };
   const nameSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  /** Build 41: "bin a " and "Bin A" are the same name. */
+  const tidyName = (v) => (v || '').replace(/\s+/g, ' ').trim();
+  const sameName = (a, b) => tidyName(a).toLowerCase() === tidyName(b).toLowerCase();
+  /** The name to rename `from` to, or null. When it's already another name on the list, asks
+   *  first, because the two become one everywhere and can't be split again. */
+  async function renameTo(from, typed, names) {
+    const v = tidyName(typed);
+    if (!v || v === from) return null;
+    const other = names.find(n => n !== from && sameName(n, v));
+    if (!other) return v;
+    return await confirmSheet(`Combine with “${other}”?`, `“${other}” is already on the list. “${from}” will become “${other}” in every project and in all of History. This can't be undone, so the two can't be split again.`, 'Combine') ? other : null;
+  }
+  /** A warning when another project already has this name, or ''. */
+  const projNameCheck = async (exceptId = null) => {
+    const all = (await DB.listProjects()).filter(p => p.id !== exceptId);
+    return (v) => { const p = all.find(x => sameName(x.name, v)); return p ? `You already have “${p.name}”${p.archivedAt ? ' (archived)' : ''}. Pick a different name so you can tell them apart.` : ''; };
+  };
   /** For pickHtml: { all, top } where top is what this project uses. */
   const namesFor = (project, kind) => ({ all: NAMES[kind], top: project?.[kind] || [] });
   /** The project's product owner when it has exactly one (preselected on new stock). */
@@ -299,7 +342,10 @@
     const v = f.elements[name].value;
     if (v === '__none') return null;
     if (v === '__notset') return '';
-    if (v === '__new') return f.elements[`${name}New`].value.trim() || null;
+    if (v === '__new') {   // build 41: a typed name that is already on the list uses that one
+      const typed = tidyName(f.elements[`${name}New`].value);
+      return [...f.elements[name].options].map(o => o.value).find(o => !o.startsWith('__') && sameName(o, typed)) || typed || null;
+    }
     return v;
   }
   /** Dropdown of the places that hold stock: "Bin A · Us (10)". */
@@ -321,13 +367,14 @@
     <input class="input" name="date" type="date" value="${v}" max="${today}" required></label>`;
   // 1.32: withAll adds an "All" button that fills in everything at the "Take from" place.
   // 1.33: p (the product) sets the unit: the label names it and feet/meters take decimals.
-  const qtyHtml = (label, v, min = 1, withAll = false, p = null) => `<label class="field"><span>${label}</span>
+  // Build 41: a div, not a <label>: tapping a label taps the first button inside it, the −.
+  const qtyHtml = (label, v, min = 1, withAll = false, p = null) => `<div class="field"><span>${label}</span>
     <div class="stepper">
       <button type="button" class="qbtn minus" data-s="-1" aria-label="One less">−</button>
-      <input class="input" name="qty" type="number" ${qtyAttrs(p, min)} value="${v}" required>
+      <input class="input" name="qty" type="number" ${qtyAttrs(p, min)} value="${v}" aria-label="${label}" required>
       <button type="button" class="qbtn plus" data-s="1" aria-label="One more">+</button>
       ${withAll ? `<button type="button" class="qbtn all" data-a="all" disabled aria-label="All of it"><span>All</span><small>–</small></button>` : ''}
-    </div></label>`;
+    </div></div>`;
   /** 1.32: wires the All button. avail() is how many are at the chosen "Take from" place
    *  (null when none is chosen). While "All" is on, picking another place follows it.
    *  Returns refresh(), to call when the place changes. */
@@ -494,7 +541,7 @@
               const hereAfter = DB.q2(here + (isOut ? -n : n));
               html += `${esc(placeLabel(pl.location, pl.owner))}: <b>${N(here)}</b> → <b class="${hereAfter < 0 ? 'bad' : ''}">${N(hereAfter)}</b>${isOut && here > 0 && hereAfter === 0 ? ' <span class="muted">(empty)</span>' : ''}<br>`;
             }
-            html += `Total ${entry ? 'now' : 'in stock'} <b>${N(product.stock)}</b> → <b class="${totalAfter < 0 ? 'bad' : ''}">${N(totalAfter)}</b> ${esc(uWord(product, totalAfter))} after`;
+            html += `Total ${entry ? 'now' : 'in stock'} <b>${N(product.stock)}</b> → <b class="${totalAfter < 0 ? 'bad' : ''}">${N(totalAfter)}</b>${esc(uTail(product, totalAfter))} after`;
             preview.innerHTML = html;
             const lowEl = f.elements.lowStockAt, hint = el.querySelector('.low-hint');
             if (lowEl && hint) {
@@ -548,7 +595,7 @@
             }
             const d = readDate(f, today, entry, startDate);
             if (!d) return;
-            const dip = dipMsg(moves, entry, { kind: isCount ? 'count' : isOut ? 'out' : 'in', delta: isOut ? -n : n, at: d.at, location: pl.location, owner: pl.owner });
+            const dip = dipMsg(moves, entry, { kind: isCount ? 'count' : isOut ? 'out' : 'in', delta: isOut ? -n : n, ...d, location: pl.location, owner: pl.owner });
             if (dip) { toast(dip); return; }
             if (!isOut) lastPlace.set(product.projectId, pl);
             if (!entry) lastPerson.set(person);
@@ -639,9 +686,9 @@
             const lines = [];
             if (other()) {
               const srcTot = DB.q2(product.stock - (entry ? entry.delta : 0)), tTot = DB.q2((t.product?.stock || 0) - (peer ? peer.delta : 0));
-              lines.push(`<b>${esc(project?.name || '')}</b>: <b>${N(srcTot)}</b> → <b class="${fr && fr.qty - n < 0 ? 'bad' : ''}">${N(DB.q2(srcTot - n))}</b> ${esc(uWord(product, DB.q2(srcTot - n)))}`);
+              lines.push(`<b>${esc(project?.name || '')}</b>: <b>${N(srcTot)}</b> → <b class="${fr && fr.qty - n < 0 ? 'bad' : ''}">${N(DB.q2(srcTot - n))}</b>${esc(uTail(product, DB.q2(srcTot - n)))}`);
               if (fr) lines.push(`<span class="pv-sub">${esc(placeLabel(fr.location, fr.owner))}: ${N(fr.qty)} → ${N(DB.q2(fr.qty - n))}${fr.qty > 0 && fr.qty === n ? ' (empty)' : ''}</span>`);
-              lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(DB.q2(tTot + n))}</b> ${esc(uWord(product, DB.q2(tTot + n)))}`);
+              lines.push(`<b>${esc(t.project.name)}</b>: <b>${N(tTot)}</b> → <b>${N(DB.q2(tTot + n))}</b>${esc(uTail(product, DB.q2(tTot + n)))}`);
               if (l != null && o != null) { const q = qtyAt(t.base, l, o); lines.push(`<span class="pv-sub">${esc(placeLabel(l, o))}: ${N(q)} → ${N(DB.q2(q + n))}</span>`); }
             } else {
               if (fr) lines.push(`${esc(placeLabel(fr.location, fr.owner))}: <b>${N(fr.qty)}</b> → <b class="${fr.qty - n < 0 ? 'bad' : ''}">${N(DB.q2(fr.qty - n))}</b>${fr.qty > 0 && fr.qty === n ? ' <span class="muted">(empty)</span>' : ''}`);
@@ -688,8 +735,8 @@
             if (n > fr.qty) { toast(`Only ${NU(fr.qty, product)} at ${placeLabel(fr.location, fr.owner)}`); f.elements.qty.value = fr.qty; draw(); return; }
             const d = readDate(f, today, entry, startDate);
             if (!d) return;
-            const cand = other() ? { kind: 'xout', delta: -n, at: d.at, location: fr.location, owner: fr.owner }
-              : { kind: 'move', delta: 0, qty: n, at: d.at, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o };
+            const cand = other() ? { kind: 'xout', delta: -n, ...d, location: fr.location, owner: fr.owner }
+              : { kind: 'move', delta: 0, qty: n, ...d, location: fr.location, owner: fr.owner, toLocation: l, toOwner: o };
             const dip = dipMsg(moves, entry, cand);
             if (dip) { toast(dip); return; }
             if (!entry) lastPerson.set(person);
@@ -735,7 +782,7 @@
             if (l == null || o == null) { preview.textContent = ''; return; }
             const here = qtyAt(buckets, l, o), n = qty();
             const tot = DB.q2(product.stock - here + n);
-            preview.innerHTML = `Recorded at ${esc(placeLabel(l, o))}: <b>${N(here)}</b> → <b>${N(n)}</b><br>Total <b>${N(product.stock)}</b> → <b>${N(tot)}</b> ${esc(uWord(product, tot))}`;
+            preview.innerHTML = `Recorded at ${esc(placeLabel(l, o))}: <b>${N(here)}</b> → <b>${N(n)}</b><br>Total <b>${N(product.stock)}</b> → <b>${N(tot)}</b>${esc(uTail(product, tot))}`;
           };
           const qty = wireCommon(el, f, [], draw, 0, product);
           wirePicks(el, draw);
@@ -764,14 +811,14 @@
 
   /** Stock before and after one entry, from a product's entries (any order). */
   function balanceAt(moves, id) {
-    const list = moves.slice().sort((a, b) => b.at.localeCompare(a.at) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const list = DB.sortMoves(moves, { newest: true });
     let bal = DB.q2(list.reduce((t, m) => t + m.delta, 0));
     for (const m of list) { const after = bal; bal = DB.q2(bal - m.delta); if (m.id === id) return { before: bal, after }; }
     return null;
   }
 
-  /** Details of one History entry, with Edit and Delete. */
-  async function entrySheet(product, m, before, after) {
+  /** Details of one History entry, with Edit and Delete (build 41: not in an archived project). */
+  async function entrySheet(product, m, before, after, { lookOnly = false } = {}) {
     const edits = m.edits || [];
     const isMove = m.kind === 'move', xf = isXfer(m);
     // 1.30: a move between projects shows both ends; Edit and Delete change both projects.
@@ -802,7 +849,7 @@
           : `<dt>Total</dt><dd>${N(before)} → ${esc(NU(after, product))}</dd>`}
         <dt>Note</dt><dd>${m.note ? esc(m.note) : '<span class="muted">None</span>'}</dd>
       </dl>
-      ${xf ? `<p class="hint">${peer ? 'Editing or deleting this changes both projects.' : `The other half of this move is gone (its product or project was deleted). You can only delete this entry.`}</p>` : ''}
+      ${xf && !lookOnly ? `<p class="hint">${peer ? 'Editing or deleting this changes both projects.' : `The other half of this move is gone (its product or project was deleted). You can only delete this entry.`}</p>` : ''}
       ${edits.length ? `<h2 class="section">Edited ${plural(edits.length, 'time')}</h2>
         <ul class="edits">${edits.slice().reverse().map((e, i, arr) => {
           const next = i === 0 ? m : arr[i - 1];
@@ -820,10 +867,10 @@
           if ((e.note || '') !== (next.note || '')) diffs.push(`note “${esc(e.note || '')}” → “${esc(next.note || '')}”`);
           return `<li><span class="muted">${esc(fmtWhen(e.editedAt))}:</span> ${diffs.join('; ') || 'no change'}</li>`;
         }).join('')}</ul>` : ''}
-      <div class="actions">
+      ${lookOnly ? '<p class="hint">This project is archived. Unarchive it to edit or delete entries.</p>' : `<div class="actions">
         <button class="btn danger" data-a="del">Delete</button>
         ${xf && !peer ? '' : '<button class="btn primary" data-a="edit">Edit</button>'}
-      </div>
+      </div>`}
       <button class="btn ghost wide" data-close>Close</button>`,
       (el, close) => {
         el.querySelector('[data-close]').onclick = close;
@@ -838,7 +885,7 @@
           } catch (err) { toast(err.code === 'NEGATIVE' ? `Can't save: ${err.message}` : 'Could not save'); }
           render();
         };
-        el.querySelector('[data-a=del]').onclick = async () => {
+        if (!lookOnly) el.querySelector('[data-a=del]').onclick = async () => {
           close();
           const body = xf ? (peer ? `The ${NU(mvQty(m), product)} moved go back to ${placeLabel(out.location, out.owner)} in ${fromProj}, and the entry is removed from History in both projects.`
               : `Stock at ${placeLabel(m.location, m.owner)} will change by ${signed(-m.delta)} to undo it, and the entry is removed from History.`)
@@ -955,7 +1002,9 @@
       start();
     };
     el.querySelector('[data-a=use]').onclick = () => { const b = blob; close(); onBlob(b); };
-    $sheetRoot.replaceChildren(el);
+    el._dismiss = close;
+    dismissAll();
+    $sheetRoot.append(el);
     start();
   }
 
@@ -1165,9 +1214,16 @@
         if (closed || paused || mode !== 'code' || busy) return loop();
         busy = true;
         let codes = [];
-        try { const c = grab(1000); if (c) codes = await readBarcodes(c); } catch (e) { console.error(e); }
+        let failed = false;
+        try { const c = grab(1000); if (c) codes = await readBarcodes(c); } catch (e) { console.error(e); failed = true; }
         busy = false;
         if (closed || paused || mode !== 'code') return;
+        // build 41: phones with no barcode reader of their own download one the first time
+        if (failed && !window.ZXing) {
+          paused = true;
+          return showOut(`<div class="scan-q">This phone needs to download the barcode reader once. Connect to Wi-Fi or data, then try again. After that it works with no internet.</div>
+            <button class="btn" data-a="again">Try again</button>`);
+        }
         if (codes.length === 1) return pick(codes[0]);
         if (codes.length > 1) {
           paused = true; navigator.vibrate?.(40);
@@ -1265,6 +1321,7 @@
         : `<div class="scan-q">No text found. Get closer, hold steady, and use ⚡ in the dark.</div><button class="btn" data-a="again">Retake</button>`);
     };
 
+    el._dismiss = close;
     $sheetRoot.append(el);   // on top of an open sheet (Add stock › Scan its barcode), which stays
     setMode(mode);
     start();
@@ -1276,7 +1333,7 @@
     $title.classList.toggle("long", title.length > 22);   // 1.28: long project names get 2 smaller lines instead of being cut off
     document.title = title === 'Projects' ? 'Simple Inventory' : `${title} · Inventory`;
     $back.hidden = !back;
-    $back.onclick = back ? () => goBack(back) : null;
+    $back.onclick = back ? () => tryBack(back) : null;
     $menu.hidden = !menu;
     $menu.onclick = menu || null;
   }
@@ -1331,13 +1388,13 @@
       : `<div class="empty">${ICON.box}<b>No projects yet</b>Create a project to start tracking its inventory.</div>`}
       ${nArch ? `<a class="card row arch-row" href="#/archived">
           <div class="proj-icon arch">${ICON.box}</div>
-          <div class="grow"><div class="t">Archived projects</div><div class="s">${plural(nArch, 'finished project')} · hidden from the app</div></div>
+          <div class="grow"><div class="t">Archived projects</div><div class="s">${plural(nArch, 'finished project')} · hidden from lists</div></div>
           ${ICON.chev}
         </a>` : ''}
       <button class="fab" id="newProj" aria-label="New project">${ICON.plus}<span class="fab-txt">New project</span></button>
     </div>`);
     frag.getElementById('newProj').onclick = async () => {
-      const r = await projectSheet({ title: 'New project', name: '', okLabel: 'Create' });
+      const r = await projectSheet({ title: 'New project', name: '', okLabel: 'Create', check: await projNameCheck() });
       if (r) { const p = await DB.saveProject({ name: r.name, owners: r.owners }); go(`#/p/${p.id}`); }
     };
     // 1.28: "n low" opens the project with only its low-stock products showing.
@@ -1370,14 +1427,14 @@
         { label: 'Storage locations and product owners', run: () => { slideDir = 1; go(listHash(lastList.get() === 'team' ? 'locations' : lastList.get()), true); } },
         { label: 'Export to spreadsheet (CSV)', run: () => exportSheet(id) },
         { label: 'Rename project', run: async () => {
-          const name = await textSheet('Rename project', { value: project.name });
+          const name = await textSheet('Rename project', { value: project.name, check: await projNameCheck(id) });
           if (name) { await DB.saveProject({ id, name }); render(); }
         } },
         arch ? { label: 'Unarchive project', run: async () => {
           await DB.setArchived(id, false); toast(`${project.name} is back in Projects`); render();
         } } : { label: 'Archive project (finished)', run: () => archiveProject(project) },
         { label: 'Delete project', danger: true, run: async () => {
-          if (await confirmSheet('Delete project?', `"${project.name}" and all its products and history will be deleted from this phone. A safety copy is kept, so you can undo this from Settings › Your data.`)) {
+          if (await confirmSheet('Delete project?', `"${project.name}" and all its products and History will be deleted from this phone. A safety copy is kept, so you can undo this from Settings › Your data.`)) {
             await DB.deleteProject(id); goBack('#/');
             toast('Project deleted', [{ label: 'Undo', run: undoRestore }]);
           }
@@ -1438,7 +1495,7 @@
       const placeOk = (b) => (st.loc === ALL || b.location === st.loc) && (st.own === ALL || b.owner === st.own);
       let shown = q ? products.filter(p => `${p.partNumber} ${p.description}`.toLowerCase().includes(q)) : products;
       if (lowOnly) shown = shown.filter(isLow);
-      shown = shown.map(p => ({ p, qty: placed ? p.stock : (places[p.id] || []).filter(placeOk).reduce((a, b) => a + b.qty, 0) }))
+      shown = shown.map(p => ({ p, qty: placed ? p.stock : DB.q2((places[p.id] || []).filter(placeOk).reduce((a, b) => a + b.qty, 0)) }))
         .filter(x => placed || (places[x.p.id] || []).some(placeOk));
       shown.sort(listSort(st.sort, x => x.p.partNumber || x.p.description, x => x.p.description || x.p.partNumber));
       sumEl.replaceChildren(h(summaryHtml(shown.length, !placed)));
@@ -1490,7 +1547,21 @@
         (el, close) => {
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(false); };
           el.querySelector('[data-a=ok]').onclick = () => { close(); resolve(true); };
-        });
+        }, { onDismiss: () => resolve(false) });
+    });
+  }
+
+  /** Build 41: a part number has one unit in every project. When the form's unit is not the one
+   *  other projects use, asks which to go with: 'keep' (theirs), 'change' (everywhere) or null. */
+  function unitAskSheet(name, where, theirs, mine) {
+    return new Promise((resolve) => {
+      sheet(`<h3>${esc(name)} is counted in ${esc(theirs)}</h3>
+        <p class="desc">That's its unit in ${esc(where)}, and a part number has the same unit in every project. This form says ${esc(mine)}.</p>
+        <div class="menu"><button class="btn primary" data-a="keep">Use ${esc(theirs)}</button>
+          <button class="btn" data-a="change">Change every project to ${esc(mine)}</button>
+          <button class="btn ghost" data-a="no">Cancel</button></div>`,
+        (el, close) => el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { close(); resolve(b.dataset.a === 'no' ? null : b.dataset.a); }),
+        { onDismiss: () => resolve(null) });
     });
   }
 
@@ -1577,12 +1648,12 @@
         <input class="input" name="perUnit" type="number" inputmode="decimal" min="0" step="any" value="${startPer ?? ''}" placeholder="e.g. 100">
         <small class="hint">Only a reminder, shown as “Box of 100”. Counts stay in boxes.</small>
       </label>
-      ${existing ? '' : `<label class="field"><span id="qtyLbl">${unitOf(startUnit).key === 'each' ? 'Quantity' : `Quantity (${esc(unitOf(startUnit).many)})`}</span>
+      ${existing ? '' : `<div class="field"><span id="qtyLbl">${unitOf(startUnit).key === 'each' ? 'Quantity' : `Quantity (${esc(unitOf(startUnit).many)})`}</span>
         <div class="stepper">
-          <button type="button" class="qbtn minus" data-s="-1">−</button>
-          <input class="input" name="initialStock" type="number" ${qtyAttrs(startUnit, 0)} value="1">
-          <button type="button" class="qbtn plus" data-s="1">+</button>
-        </div></label>
+          <button type="button" class="qbtn minus" data-s="-1" aria-label="One less">−</button>
+          <input class="input" name="initialStock" type="number" ${qtyAttrs(startUnit, 0)} value="1" aria-labelledby="qtyLbl">
+          <button type="button" class="qbtn plus" data-s="1" aria-label="One more">+</button>
+        </div></div>
         <div id="startPlace">
           ${personHtml(people)}
           <div id="placePicks">${locPick(project, startLoc)}${ownPick(project, startOwner)}</div>
@@ -1696,7 +1767,7 @@
     let barcode = (copies ? copies.find(c => c.barcode)?.barcode : existing?.barcode) || null;
     const dup = frag.querySelector('.dup-note');
     const pnEl = form.elements.partNumber;
-    let dupHere = null;
+    let dupHere = null, unitFrom = null;
     const checkDup = () => {
       dupHere = null;
       const pn = pnEl.value.trim();
@@ -1729,7 +1800,12 @@
       } else if (rows.length && !existing) {
         const src = rows[0].product;
         // 1.33: the unit is the same in every project, so a part number already in use brings its unit
-        if (!unitTouched && (src.unit || 'each') !== curUnit()) { pickUnit(src.unit); if (src.perUnit && !form.elements.perUnit.value) form.elements.perUnit.value = src.perUnit; }
+        // (build 41: also when a unit was picked first)
+        if (unitFrom !== it.key) {
+          unitFrom = it.key;
+          if ((src.unit || 'each') !== curUnit()) pickUnit(src.unit);
+          if (it.perUnit && !form.elements.perUnit.value) form.elements.perUnit.value = it.perUnit;
+        }
         dup.innerHTML = `<b>${esc(pn)} is already in ${esc(rows.map(r => r.project.name).join(', '))}.</b> It will show once on the Inventory tab, with the total of every project.
           ${(!form.elements.description.value.trim() && src.description) || (!photos.length && productPhotos(src).length) ? `<div class="actions"><button type="button" class="btn" data-a="fill">Use its description and photos</button></div>` : ''}`;
         const fill = dup.querySelector('[data-a=fill]');
@@ -1828,6 +1904,17 @@
     };
     if (form.elements.proj) form.elements.proj.addEventListener('change', () => saveDraft());
 
+    // Build 41: Edit product with unsaved changes asks before Back or Cancel drops them.
+    const snap = () => JSON.stringify([...new FormData(form)].filter(([, v]) => typeof v === 'string'));
+    const startSnap = snap(), startPhotos = photos.slice(), startBarcode = barcode;
+    const backHash = allItem ? `#/inventory/${encodeURIComponent(allKey)}` : `#/i/${productId}`;
+    function checkDirty() {
+      if (!form.isConnected || saving) return;
+      const dirty = snap() !== startSnap || barcode !== startBarcode || photos.length !== startPhotos.length || photos.some((b, i) => b !== startPhotos[i]);
+      if (dirty !== !!leave) setLeave(dirty ? { back: backHash } : null);
+    }
+    if (existing) { form.addEventListener('input', checkDirty); form.addEventListener('change', checkDirty); }
+
     // Unsaved form (build 16): kept as you type, so if the phone closes the browser (for
     // example while the camera app is open) the form comes back filled in. New inventory only.
     const draftKey = fromInv ? 'inv' : `p:${projectId}`;
@@ -1853,7 +1940,7 @@
         else { const d = await DB.getDraft(); if (d?.key === draftKey) await DB.clearDraft(); }
       } catch (e) { console.error(e); }
     }
-    function saveDraft() { if (existing) return; clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); }
+    function saveDraft() { if (existing) { checkDirty(); return; } clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); }
     if (!existing) {
       form.addEventListener('input', saveDraft);
       form.addEventListener('change', saveDraft);
@@ -1907,38 +1994,67 @@
       if (pre.barcode) useBarcode(pre.barcode); else { pnEl.value = pre.pn; checkDup(); saveDraft(); }
     }
 
+    // Build 41: a second tap while the first one is still saving does nothing.
+    let saving = false;
     form.onsubmit = async (e) => {
       e.preventDefault();
+      if (saving) return;
+      saving = true;
+      try { saving = await saveForm(); } catch (err) { console.error(err); saving = false; toast('Could not save'); }
+    };
+    /** Resolves true when it saved and is leaving the form. */
+    const saveForm = async () => {
       const partNumber = form.elements.partNumber.value.trim();
       const description = form.elements.description.value.trim();
-      if (fromInv && !projectId) { toast('Choose the project to add it to'); form.elements.proj.focus(); return; }
-      if (!partNumber && !description) { toast('Add a part number or description'); form.elements.partNumber.focus(); return; }
-      if (dupHere) { toast(`Already in ${project.name}. Tap + Add stock to it to add stock there.`); dup.scrollIntoView({ block: 'center' }); return; }
+      if (fromInv && !projectId) { toast('Choose the project to add it to'); form.elements.proj.focus(); return false; }
+      if (!partNumber && !description) { toast('Add a part number or description'); form.elements.partNumber.focus(); return false; }
+      if (dupHere) { toast(existing ? `Already in ${project.name}. Tap Open it to go to that one, or use another part number.` : `Already in ${project.name}. Tap + Add stock to it to add stock there.`); dup.scrollIntoView({ block: 'center' }); return false; }
       // 1.33: unit. A typed unit that matches one on the list (e.g. "feet", "box") uses that one.
-      let unit = unitSel.value;
+      let unit = unitSel.value, newUnit = null;
       if (unit === '__new') {
         const typed = unitNew.value.trim();
-        if (!typed) { toast('Type the name of the new unit'); unitNew.focus(); return; }
+        if (!typed) { toast('Type the name of the new unit'); unitNew.focus(); return false; }
         const t = typed.toLowerCase();
         unit = UNITS.find(u => [u.key, u.name.toLowerCase(), u.one, u.many].includes(t))?.key
           || [...unitSel.options].map(o => o.value).find(v => v !== '__new' && v.toLowerCase() === t) || typed;
-        await DB.addUnit(unit);
+        newUnit = unit;
       }
       const perRaw = form.elements.perUnit.value.trim();
-      const perUnit = unitOf(unit).pack && perRaw !== '' && parseFloat(perRaw) > 0 ? DB.q2(parseFloat(perRaw)) : null;
+      let perUnit = unitOf(unit).pack && perRaw !== '' && parseFloat(perRaw) > 0 ? DB.q2(parseFloat(perRaw)) : null;
       // build 38: every copy of this part number shares the unit, archived projects included
       let unitCopies = [];
-      if (existing || allItem) {
-        const key = allItem ? allKey : invKey({ ...existing, partNumber });
+      const oldKey = allItem ? allKey : existing ? invKey(existing) : null;
+      if (existing || partNumber) {
+        const key = allItem && !partNumber ? allKey : invKey({ ...(existing || {}), partNumber });
         const all = key.startsWith('pn:') ? (await inventoryItems({ withArchived: true })).items.find(i => i.key === key) : null;
         unitCopies = (all?.rows || []).map(r => ({ product: r.product, buckets: r.buckets }));
         if (existing && !unitCopies.some(c => c.product.id === existing.id)) unitCopies.push({ product: existing, buckets: DB.bucketsOf(await DB.listMovements(existing.id)) });
+        for (const r of allItem?.rows || []) if (!unitCopies.some(c => c.product.id === r.product.id)) unitCopies.push({ product: r.product, buckets: r.buckets });
+        // Build 41: joining a part number other projects already have. It brings its unit with it;
+        // a different unit on this form is only used after asking.
+        const theirs = key === oldKey ? [] : (all?.rows || []).filter(r => !myIds.has(r.product.id));
+        if (theirs.length) {
+          const u0 = theirs[0].product.unit || 'each', per0 = theirs.find(r => r.product.perUnit)?.product.perUnit ?? null;
+          if (unit === u0 && perUnit == null) perUnit = per0;
+          if (unit !== u0 || (per0 != null && perUnit !== per0)) {
+            const nameOf = (u, per) => unitOf(u).pack && per ? `Box of ${N(per)}` : unitOf(u).name;
+            const ans = await unitAskSheet(partNumber, theirs.map(r => r.project.name).join(', '), nameOf(u0, per0), nameOf(unit, perUnit));
+            if (!ans) return false;
+            if (ans === 'keep') {
+              pickUnit(u0); form.elements.perUnit.value = per0 ?? '';
+              toast(existing ? `Unit is now ${unitOf(u0).name}. Tap Save.` : `Unit is now ${unitOf(u0).name}. Check the quantity, then tap Add inventory.`);
+              form.querySelector('#qtyLbl')?.scrollIntoView({ block: 'center' });
+              return false;
+            }
+          }
+        }
       }
       // build 38: Each, Box, Bag and Spool are whole numbers. Stock with decimals (from feet or
       // meters) is rounded with a Count correction, so Remove, Move and All keep working.
       const toRound = unitOf(unit).dec ? [] : unitCopies.flatMap(c => c.buckets.filter(b => !Number.isInteger(b.qty)).map(b => ({ product: c.product, ...b })));
       const lowToRound = unitOf(unit).dec ? [] : unitCopies.filter(c => c.product.lowStockAt != null && !Number.isInteger(c.product.lowStockAt)).map(c => c.product);
-      if (toRound.length && !await roundSheet(toRound, unit)) return;
+      if (toRound.length && !await roundSheet(toRound, unit)) return false;
+      if (newUnit) await DB.addUnit(newUnit);
       const doRound = async () => {
         for (const b of toRound) {
           await DB.setCount({ productId: b.product.id, location: b.location, owner: b.owner, person: lastPerson.get(), count: Math.round(b.qty),
@@ -1954,22 +2070,23 @@
         }
         await doRound();
         toast(`Saved in ${plural(copies.length, 'project')}`);
+        noteRename(allKey, invKey({ ...copies[0], partNumber }));
         goBack(`#/inventory/${encodeURIComponent(invKey({ ...copies[0], partNumber }))}`);
-        return;
+        return true;
       }
       const lowRaw = form.elements.lowStockAt.value.trim();
       const lowStockAt = lowRaw === '' ? null : readQty(lowRaw, unit);
-      if (lowRaw !== '' && (isNaN(lowStockAt) || lowStockAt < 0)) { toast('Low-stock warning must be 0 or more'); return; }
+      if (lowRaw !== '' && (isNaN(lowStockAt) || lowStockAt < 0)) { toast('Low-stock warning must be 0 or more'); return false; }
       const initialStock = existing ? undefined : Math.max(0, readQty(form.elements.initialStock.value, unit));
       let location, owner, person, when, note;
       if (initialStock > 0) {
         when = readDate(form, toDateInput(), null);
-        if (!when) return;
+        if (!when) return false;
         note = form.elements.note.value.trim();
         location = readPick(form, 'loc'); owner = readPick(form, 'own'); person = readPick(form, 'who');
-        if (person == null) { toast('Choose or type who is adding the starting stock'); return; }
-        if (location == null) { toast('Choose or type a storage location for the starting stock'); return; }
-        if (owner == null) { toast('Choose or type a product owner for the starting stock'); return; }
+        if (person == null) { toast('Choose or type who is adding the starting stock'); return false; }
+        if (location == null) { toast('Choose or type a storage location for the starting stock'); return false; }
+        if (owner == null) { toast('Choose or type a product owner for the starting stock'); return false; }
         lastPlace.set(projectId, { location, owner });
         lastPerson.set(person);
       }
@@ -1978,10 +2095,8 @@
         initialStock, location, owner, person, lowStockAt, at: when?.at, dateOnly: when?.dateOnly, note, unit, perUnit,
       });
       // 1.33: the unit is the same in every project's copy of this part number (build 38:
-      // archived projects too). A new product gets it from the active copies.
-      const sameItem = existing ? null : items.find(i => i.key === invKey(rec));
-      const others = existing ? unitCopies.map(c => c.product) : sameItem && sameItem.key.startsWith('pn:') ? sameItem.rows.map(r => r.product) : [];
-      for (const c of others) {
+      // archived projects too).
+      for (const { product: c } of unitCopies) {
         if (c.id === rec.id || ((c.unit || 'each') === unit && (c.perUnit ?? null) === perUnit)) continue;
         await DB.saveProduct({ id: c.id, partNumber: c.partNumber, description: c.description, unit, perUnit });
       }
@@ -1990,7 +2105,9 @@
       if (fromInv) ss.set('invLastProj', projectId);
       const onDay = when?.dateOnly ? ` on ${fmtDay(toDateInput(new Date(when.at)))}` : '';
       toast(existing ? 'Saved' : initialStock > 0 ? `Added ${NU(initialStock, unit)} to ${project.name}${onDay}` : `Added to ${project.name}`);
+      if (existing) noteRename(oldKey, invKey(rec));
       goBack(existing ? `#/i/${rec.id}` : fromInv ? `#/inventory/${encodeURIComponent(invKey(rec))}` : `#/p/${projectId}`);
+      return true;
     };
     return frag;
   }
@@ -2234,8 +2351,8 @@
     render();
   }
   async function deleteProductAsk(p, where = '') {
-    if (!await confirmSheet('Delete product?', `${productName(p)}${where} and its history will be permanently deleted.`)) return false;
-    await DB.deleteProduct(p.id);
+    if (!await confirmSheet('Delete product?', `${productName(p)}${where}, its photos and its History will be deleted from this phone. A safety copy is kept, so you can undo this from Settings › Your data.`)) return false;
+    await DB.deleteProducts([p.id]);
     return true;
   }
 
@@ -2259,7 +2376,9 @@
           { label: 'Correct stock count', run: () => correctCount(p) },
         ]),
         { label: 'Delete product', danger: true, run: async () => {
-          if (await deleteProductAsk(p)) goBack(`#/p/${p.projectId}`);
+          if (!await deleteProductAsk(p)) return;
+          goBack(`#/p/${p.projectId}`);
+          toast('Product deleted', [{ label: 'Undo', run: undoRestore }]);
         } },
       ]),
     });
@@ -2297,14 +2416,14 @@
 
     wireGallery(frag, photos);
     frag.querySelectorAll('[data-act]').forEach(b => b.onclick = () => stockAction(b.dataset.act, p));
+    frag.querySelectorAll('.hist li').forEach(li => li.onclick = () => {
+      const r = rows.find(x => x.m.id === li.dataset.id);
+      entrySheet(p, r.m, r.before, r.after, { lookOnly: arch });
+    });
     if (arch) { wireArchivedBanner(frag, project); return frag; }
     if (pendingAdd === id) { pendingAdd = null; setTimeout(() => stockAction('in', p), 150); }
     const lowBtn = frag.querySelector('[data-a=low]');
     if (lowBtn) lowBtn.onclick = () => lowStockSheet([{ product: p, name: project?.name || 'This project' }]);
-    frag.querySelectorAll('.hist li').forEach(li => li.onclick = () => {
-      const r = rows.find(x => x.m.id === li.dataset.id);
-      entrySheet(p, r.m, r.before, r.after);
-    });
     return frag;
   }
 
@@ -2312,6 +2431,10 @@
   // Products with the same part number in different projects are one item here,
   // with a combined total. Products without a part number stay on their own.
   const invKey = (p) => (p.partNumber || '').trim() ? `pn:${p.partNumber.trim().toLowerCase()}` : `id:${p.id}`;
+  // Build 41: part numbers changed in this visit, old key → new key, so Back finds the product.
+  const renamed = {};
+  let justRenamed = null;          // the one saved a moment ago, until the next screen has shown
+  function noteRename(from, to) { if (from === to) return; delete renamed[to]; renamed[from] = to; justRenamed = from; }
   const invState = { q: '', proj: '__all', loc: '__all', own: '__all', low: false, sort: 'pn' };
   const natCmp = (a, b) => (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
 
@@ -2401,7 +2524,7 @@
     </div>`);
     frag.getElementById('newInv').onclick = () => go('#/inventory/new');
 
-    const list = frag.getElementById('ilist'), sumEl = frag.getElementById('invSum');
+    const list = frag.getElementById('ilist'), sumEl = frag.getElementById('invSum'), lo = frag.getElementById('lowOnly');
     const draw = () => {
       if (!list) return;
       const q = st.q.trim().toLowerCase();
@@ -2410,26 +2533,32 @@
         let rows = it.rows.filter(r => st.proj === ALL || r.project.id === st.proj);
         const placeOk = (b) => (st.loc === ALL || b.location === st.loc) && (st.own === ALL || b.owner === st.own);
         const placed = st.loc === ALL && st.own === ALL;
-        if (!placed) rows = rows.filter(r => r.buckets.some(placeOk));
+        if (!placed) rows = rows.filter(r => r.buckets.some(b => b.qty && placeOk(b)));   // build 41: only where some is left
         if (!rows.length) continue;
         if (q && !`${it.partNumber} ${it.description} ${it.rows.map(r => `${r.product.description} ${r.project.name}`).join(' ')}`.toLowerCase().includes(q)) continue;
-        if (st.low && !it.low) continue;
-        const qty = placed ? rows.reduce((a, r) => a + r.product.stock, 0)
-          : rows.reduce((a, r) => a + r.buckets.filter(placeOk).reduce((s, b) => s + b.qty, 0), 0);
-        shown.push({ it, rows, qty });
+        // build 41: low, and how many places, in the projects being shown (not in every project)
+        const low = rows.some(r => DB.isLow(r.product));
+        if (st.low && !low) continue;
+        const qty = DB.q2(placed ? rows.reduce((a, r) => a + r.product.stock, 0)
+          : rows.reduce((a, r) => a + r.buckets.filter(placeOk).reduce((s, b) => s + b.qty, 0), 0));
+        const nLoc = new Set(rows.flatMap(r => r.buckets.filter(b => b.qty && placeOk(b)).map(b => b.location))).size;
+        shown.push({ it, rows, qty, low, nLoc });
       }
       const cmp = { pn: (a, b) => natCmp(a.it.partNumber || a.it.description, b.it.partNumber || b.it.description),
         desc: (a, b) => natCmp(a.it.description || a.it.partNumber, b.it.description || b.it.partNumber),
         low: (a, b) => a.qty - b.qty || natCmp(a.it.partNumber, b.it.partNumber) }[st.sort];
       shown.sort(cmp);
       sumEl.replaceChildren(h(summaryHtml(shown.length, st.loc !== ALL || st.own !== ALL)));
+      if (lo) {
+        const n = items.filter(i => i.rows.some(r => (st.proj === ALL || r.project.id === st.proj) && DB.isLow(r.product))).length;
+        lo.textContent = `Low (${n})`; lo.hidden = !n && !st.low;
+      }
       const view = listView();
       list.className = `list view-${view}`;
-      list.replaceChildren(h(shown.length ? shown.map(({ it, rows, qty }) => {
+      list.replaceChildren(h(shown.length ? shown.map(({ it, rows, qty, low, nLoc }) => {
         const projNames = rows.map(r => r.project.name);
         const where = projNames.length === 1 ? esc(projNames[0]) : `${projNames.length} projects`;
-        const nLoc = it.locations.size;
-        return productItemHtml({ href: `#/inventory/${encodeURIComponent(it.key)}`, peek: it.key, photo: it.photo, pn: it.partNumber, low: it.low,
+        return productItemHtml({ href: `#/inventory/${encodeURIComponent(it.key)}`, peek: it.key, photo: it.photo, pn: it.partNumber, low,
           desc: it.description, sub: `${where}${nLoc ? ` · ${plural(nLoc, 'storage location')}` : ''}`, qty,
           unit: esc(uWord(it, qty)) }, view);
       }).join('') : `<div class="empty">No products match${q ? ` “${esc(st.q)}”` : ''}${st.low ? ' in low stock' : ''}${nFilters() ? ' with these filters' : ''}.</div>`));
@@ -2452,7 +2581,6 @@
         { label: bcNew ? 'Add inventory with this barcode' : `Add inventory with ${v}`, run: () => { scanPrefill = bcNew ? { barcode: v } : { pn: v }; go('#/inventory/new'); } },
       ], bcNew ? 'Already have this product? Open it, tap + Add, then Scan its barcode. It will be linked from then on.' : '');
     }, { title: 'Scan to find' });
-    const lo = frag.getElementById('lowOnly');
     if (lo) lo.onclick = () => { st.low = !st.low; lo.classList.toggle('on', st.low); lo.setAttribute('aria-pressed', st.low); draw(); };
     wireFilters(frag, st, ['proj', 'loc', 'own'], nFilters, draw);
     draw();
@@ -2464,7 +2592,13 @@
   async function viewInventoryItem(key) {
     const [{ items }, allProjects] = await Promise.all([inventoryItems(), DB.listProjects()]);
     const projects = allProjects.filter(p => !p.archivedAt);
-    const it = items.find(i => i.key === key);
+    let it = items.find(i => i.key === key);
+    // Build 41: the part number was just changed, so this page moves to the new one.
+    const to = renamed[key] && (!it || justRenamed === key) ? items.find(i => i.key === renamed[key]) : null;
+    if (to) {
+      it = to; key = to.key;
+      history.replaceState(history.state, '', `#/inventory/${encodeURIComponent(key)}`); shown = location.hash;
+    }
     if (!it) return notFound();
     // ⋮ menu (1.14): the same options as inside a project. With more than one project,
     // each option first asks which project (Edit can also change all of them at once).
@@ -2483,16 +2617,15 @@
         { label: 'Correct stock count', run: () => which('Correct stock count', it.rows, r => correctCount(r.product)) },
         { label: 'Delete product', danger: true, run: () => which('Delete product', it.rows, async r => {
           if (!await deleteProductAsk(r.product, it.rows.length > 1 ? ` in ${r.project.name}` : '')) return;
-          toast(`Deleted from ${r.project.name}`);
           if (it.rows.length === 1) goBack('#/inventory'); else render();
+          toast(`Deleted from ${r.project.name}`, [{ label: 'Undo', run: undoRestore }]);
         }) },
       ]),
     });
     const nLoc = new Set(it.rows.flatMap(r => r.buckets.filter(b => b.qty).map(b => b.location))).size;
     const descs = [...new Set(it.rows.map(r => r.product.description).filter(Boolean))];
     const low = it.rows.some(r => DB.isLow(r.product));
-    const recent = it.rows.flatMap(r => r.moves.map(m => ({ m, r })))
-      .sort((a, b) => b.m.at.localeCompare(a.m.at) || b.m.createdAt.localeCompare(a.m.createdAt));
+    const recent = DB.sortMoves(it.rows.flatMap(r => r.moves.map(m => ({ m, r }))), { newest: true, get: x => x.m });
     const frag = h(`<div>
       <div class="prod-title"><h2>${esc(it.partNumber || descs[0] || 'Untitled')}</h2>${(it.partNumber ? descs : descs.slice(1)).map(d => `<p>${esc(d)}</p>`).join('')}${packTagHtml(it)}</div>
       ${galleryHtml(it.photos)}
@@ -2582,6 +2715,12 @@
     const { rows, projects } = await DB.stockRows();
     return { rows: rows.filter(r => !r.project.archivedAt), projects: projects.filter(p => !p.archivedAt) };
   };
+  /** Every storage location or product owner name: on the list, or only in History. */
+  async function allNames(kind) {
+    const { movements } = await DB.exportAll();
+    const keys = kind === 'locations' ? ['location', 'toLocation'] : ['owner', 'toOwner'];
+    return [...new Set([...NAMES[kind], ...movements.flatMap(m => keys.map(k => m[k]))])].filter(Boolean);
+  }
   /** How each name is used: projects that use it and units stored there right now. */
   async function nameUsage(kind) {
     const { rows, projects } = await activeStock();
@@ -2632,32 +2771,39 @@
           ? (ph.length ? `<img class="thumb sm" alt="" src="${blobUrl(ph[0].photo)}">` : `<div class="thumb sm">${PIN}</div>`)
           : `<div class="proj-icon">${initial(n)}</div>`;
         return `<a class="card row" href="${listHash(kind, n)}">${icon}
-          <div class="grow"><div class="t">${esc(n)}</div><div class="s">${esc(usageLine(kind, use[n]))}${ph.length ? ` · ${plural(ph.length, 'photo')}` : ''}</div></div>${ICON.chev}</a>`;
+          <div class="grow"><div class="t wrap2">${esc(n)}</div><div class="s">${esc(usageLine(kind, use[n]))}${ph.length ? ` · ${plural(ph.length, 'photo')}` : ''}</div></div>${ICON.chev}</a>`;
       }).join('')}</div>`
       : `<div class="card banner">No ${word}s yet. Add one here, or choose <b>+ New ${word}…</b> when you add stock.</div>`}
       <button class="btn wide" data-a="add">+ Add ${word}</button>
     </div>`);
     frag.querySelector('[data-a=add]').onclick = async () => {
       const v = await textSheet(`New ${word}`, { placeholder: kind === 'locations' ? 'e.g. Bin A, Truck, Site trailer' : 'e.g. Our company, Client, GC', label: 'Add' });
-      if (v) { await DB.addName(kind, v); toast(`Added ${v}`); render(); }
+      if (!v) return;
+      const had = names.find(n => sameName(n, v));
+      if (had) { toast(`${had} is already on the list`); return; }
+      await DB.addName(kind, tidyName(v)); toast(`Added ${tidyName(v)}`); render();
     };
     return frag;
   }
 
-  /** Entries per team member (1.28): { [name]: { entries, added, removed, moved, last, moves: [{ m, product, project }] } } */
+  /** Entries per team member (1.28): { [name]: { entries, added, removed, moved, last, moves: [{ m, product, project }] } }.
+   *  Build 41: added, removed and moved are { [unit]: how many }, because feet and boxes don't add up. */
   async function personUsage() {
     const data = await DB.exportAll();
     const prod = Object.fromEntries(data.products.map(p => [p.id, p])), proj = Object.fromEntries(data.projects.map(p => [p.id, p]));
     const use = {};
     for (const m of data.movements) {
       if (!m.person || !prod[m.productId] || !proj[m.projectId]) continue;
-      const u = use[m.person] || (use[m.person] = { entries: 0, added: 0, removed: 0, moved: 0, last: '', moves: [] });
+      if (m.kind === 'xin' && prod[m.peerProductId]) continue;   // the other half of a move already listed (its 'xout')
+      const u = use[m.person] || (use[m.person] = { entries: 0, added: {}, removed: {}, moved: {}, last: '', moves: [] });
       u.entries++;
-      if (m.kind === 'move' || m.kind === 'xout') u.moved += mvQty(m); else if (m.delta > 0 && m.kind === 'in') u.added += m.delta; else if (m.kind === 'out') u.removed -= m.delta;
+      const unit = prod[m.productId].unit || 'each';
+      const sum = isMv(m) ? u.moved : m.kind === 'in' ? u.added : m.kind === 'out' ? u.removed : null;
+      if (sum) sum[unit] = DB.q2((sum[unit] || 0) + mvQty(m));
       if (m.at > u.last) u.last = m.at;
       u.moves.push({ m, product: prod[m.productId], project: proj[m.projectId] });
     }
-    for (const u of Object.values(use)) u.moves.sort((a, b) => b.m.at.localeCompare(a.m.at) || (b.m.createdAt || '').localeCompare(a.m.createdAt || ''));
+    for (const u of Object.values(use)) u.moves = DB.sortMoves(u.moves, { newest: true, get: x => x.m });
     return use;
   }
   const personLine = (u) => !u ? 'No entries yet' : `${plural(u.entries, 'entry').replace(/entrys$/, 'entries')} · last ${fmtWhen(u.last, true)}`;
@@ -2665,14 +2811,17 @@
   /** A team member's page (1.28): what they added, removed and moved, with a shortcut to Find activity. */
   async function viewPerson(name) {
     const [people, use] = await Promise.all([DB.listPeople(), personUsage()]);
-    const u = use[name] || { entries: 0, added: 0, removed: 0, moved: 0, moves: [] };
+    const u = use[name] || { entries: 0, added: {}, removed: {}, moved: {}, moves: [] };
+    const lines = (sums, sign) => Object.entries(sums).filter(([, n]) => n).map(([k, n]) => `${sign}${esc(N(n))} ${esc(uWord(k, n))}`);
+    const mixed = Math.max(...[u.added, u.removed, u.moved].map(x => Object.keys(x).length)) > 1;
+    const cell = (sums, sign, cls, label) => { const l = lines(sums, sign); return `<div>${l.length ? l.map(x => `<b class="${cls}">${x}</b>`).join('') : '<b>0</b>'}<span>${label}</span></div>`; };
     const onList = people.includes(name);
     setChrome({
       title: name, back: listHash('team'),
       menu: () => menuSheet(name, [
         { label: 'Rename team member', run: async () => {
-          const v = await textSheet('Rename team member', { value: name });
-          if (!v || v === name) return;
+          const v = await renameTo(name, await textSheet('Rename team member', { value: name }), [...new Set([...people, ...Object.keys(use)])]);
+          if (!v) return;
           await DB.renamePerson(name, v);
           if (lastPerson.get() === name) lastPerson.set(v);
           toast('Renamed on every entry'); go(listHash('team', v), true);
@@ -2685,9 +2834,7 @@
     });
     const frag = h(`<div>
       ${onList ? '' : `<div class="card banner">“${esc(name)}” is not on the Team Members list any more. Entries recorded with their name are shown below.</div>`}
-      <div class="card stat-row"><div><b class="${u.added ? 'in-txt' : ''}">${plusN(u.added)}</b><span>added</span></div>
-        <div><b class="${u.removed ? 'out-txt' : ''}">${minusN(u.removed)}</b><span>removed</span></div>
-        <div><b>${N(u.moved)}</b><span>moved</span></div></div>
+      <div class="card stat-row units ${mixed ? 'mixed' : ''}">${cell(u.added, '+', 'in-txt', 'added')}${cell(u.removed, '−', 'out-txt', 'removed')}${cell(u.moved, '', '', 'moved')}</div>
       <button class="btn wide" data-a="activity">🔎 Search what they added, removed and moved</button>
       <h2 class="section">Recent activity</h2>
       ${u.moves.length ? `<ul class="card hist feed">${u.moves.slice(0, 10).map(({ m, product, project }) => `
@@ -2706,26 +2853,17 @@
       <p class="desc">Names to pick under <b>Team Member</b> when you add, remove, move or count stock. Every project uses this one list. Tap a name to see what they added, removed and moved.</p>
       ${people.length ? `<div class="list">${people.map(n => `
         <a class="card row" href="${listHash('team', n)}"><div class="proj-icon">${initial(n)}</div>
-          <div class="grow"><div class="t">${esc(n)}</div><div class="s">${esc(personLine(use[n]))}</div></div>${ICON.chev}</a>`).join('')}</div>`
+          <div class="grow"><div class="t wrap2">${esc(n)}</div><div class="s">${esc(personLine(use[n]))}</div></div>${ICON.chev}</a>`).join('')}</div>`
       : `<div class="card banner">No names yet. Add one here, or choose <b>+ New team member…</b> on the Add or Remove form.</div>`}
       <button class="btn wide" data-a="add">+ Add team member</button>
     </div>`);
-    frag.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
-      const name = people[+b.dataset.i];
-      if (b.dataset.a === 'add') {
-        const v = await textSheet('New team member', { placeholder: 'Name, e.g. Sam R.', label: 'Add' });
-        if (v) { await DB.addPerson(v); render(); }
-      } else if (b.dataset.a === 'ren') {
-        const v = await textSheet('Rename team member', { value: name });
-        if (v && v !== name) {
-          await DB.renamePerson(name, v);
-          if (lastPerson.get() === name) lastPerson.set(v);
-          toast('Renamed on every entry'); render();
-        }
-      } else if (await confirmSheet(`Remove “${name}”?`, `They won't be offered for new entries. History already recorded with their name stays as it is.`, 'Remove')) {
-        await DB.removePerson(name); render();
-      }
-    });
+    frag.querySelector('[data-a=add]').onclick = async () => {
+      const v = await textSheet('New team member', { placeholder: 'Name, e.g. Sam R.', label: 'Add' });
+      if (!v) return;
+      const had = people.find(n => sameName(n, v));
+      if (had) { toast(`${had} is already on the list`); return; }
+      await DB.addPerson(tidyName(v)); toast(`Added ${tidyName(v)}`); render();
+    };
     return frag;
   }
 
@@ -2737,14 +2875,15 @@
     const photos = allPhotos[name] || [];
     const key = isLoc ? 'location' : 'owner', other = isLoc ? 'owner' : 'location';
     const here = rows.filter(r => r[key] === name);
+    const nHere = new Set(here.map(r => r.product.id)).size;
     const usedIn = projects.filter(p => (p[kind] || []).includes(name) || here.some(r => r.project.id === p.id));
     const onList = NAMES[kind].includes(name);
     setChrome({
       title: name, back: listHash(kind),
       menu: () => menuSheet(name, [
         { label: `Rename ${word}`, run: async () => {
-          const v = await textSheet(`Rename ${word}`, { value: name });
-          if (!v || v === name) return;
+          const v = await renameTo(name, await textSheet(`Rename ${word}`, { value: name }), await allNames(kind));
+          if (!v) return;
           await DB.renameName(kind, name, v);
           for (const p of projects) {
             const lp = lastPlace.get(p.id);
@@ -2768,7 +2907,7 @@
     for (const g of groups) g.rows.sort((a, b) => nameSort(productName(a.product), productName(b.product)) || nameSort(a[other], b[other]));
     const frag = h(`<div>
       ${onList ? '' : `<div class="card banner">“${esc(name)}” is not on the ${word} list any more. Stock recorded with it is shown below.</div>`}
-      <div class="card stat-row"><div><b>${new Set(here.map(r => r.product.id)).size}</b><span>${isLoc ? 'products stored here' : 'products owned'}</span></div>
+      <div class="card stat-row"><div><b>${N(nHere)}</b><span>${nHere === 1 ? 'product' : 'products'} ${isLoc ? 'stored here' : 'owned'}</span></div>
         <div><b>${usedIn.length}</b><span>${usedIn.length === 1 ? 'project' : 'projects'}</span></div></div>
       ${isLoc ? `<h2 class="section">Photos</h2>
         ${photos.length ? `<div class="photo-grid">${photos.map((p, i) => `
@@ -2786,7 +2925,7 @@
         <div class="list">${g.rows.map(r => `
           <a class="card row" href="#/i/${r.product.id}">
             ${r.product.photo ? `<img class="thumb" alt="" src="${blobUrl(r.product.photo)}">` : `<div class="thumb">${ICON.box}</div>`}
-            <div class="grow"><div class="t">${esc(r.product.partNumber || '—')}</div><div class="s">${esc(r.product.description)}</div>
+            <div class="grow"><div class="t wrap2">${esc(r.product.partNumber || '—')}</div><div class="s">${esc(r.product.description)}</div>
               <div class="s">${isLoc ? 'Product Owner' : 'Storage Location'}: ${nameHtml(r[other])}</div></div>
             <div class="count"><span class="n">${N(r.qty)}</span><span class="l">${esc(uWord(r.product, r.qty))}</span></div>
           </a>`).join('')}</div>`).join('')
@@ -3105,7 +3244,7 @@
       ${changes.length ? `<h2 class="section">Changes to save</h2>
         <div class="card rv-list">${changes.map(it => `
           <div class="rv-row"><span><b>${esc(productName(it.product))}</b> · ${esc(it.project.name)}<br><small class="desc">${nameHtml(it.owner)}</small></span>
-            <span class="d">${N(it.rec)} → ${N(draft.rows[it.key])} ${esc(uWord(it.product, draft.rows[it.key]))}</span></div>`).join('')}</div>`
+            <span class="d">${N(it.rec)} → ${N(draft.rows[it.key])}${esc(uTail(it.product, draft.rows[it.key]))}</span></div>`).join('')}</div>`
       : `<div class="card banner">Everything you checked matches. Saving records that ${esc(loc)} was counted.</div>`}
       <p class="desc">${matched ? `The ${plural(matched, 'product')} that ${matched === 1 ? 'matches is' : 'match are'} not changed. ` : ''}${left ? `${plural(left, 'product')} you didn't check ${left === 1 ? 'stays' : 'stay'} as recorded. ` : ''}Nothing is saved until you tap <b>Save count</b>.</p>
       <form class="move-form" autocomplete="off">
@@ -3231,15 +3370,11 @@
     const teardown = () => {
       if (!open) return;
       open = false;
-      window.removeEventListener('popstate', onPop);
       window.removeEventListener('resize', onResize);
       el.remove(); src.forEach(u => URL.revokeObjectURL(u));
     };
-    const onPop = () => teardown();          // phone Back button
     const onResize = () => { clampPan(); paint(); slide(0, false); };
-    const close = () => { if (!open) return; teardown(); if (history.state?.viewer) history.back(); };
-    history.pushState({ viewer: 1 }, '');
-    window.addEventListener('popstate', onPop);
+    const close = teardown;
     window.addEventListener('resize', onResize);
 
     el.querySelector('[data-a=close]').onclick = close;
@@ -3329,7 +3464,9 @@
     });
     imgs.forEach(im => im.addEventListener('load', () => { if (im === img()) { clampPan(); paint(); } }));
 
-    $sheetRoot.replaceChildren(el);
+    el._dismiss = close;             // phone Back button
+    dismissAll();
+    $sheetRoot.append(el);
     el.tabIndex = -1; el.focus({ preventScroll: true });
     slide(0, false);
     draw();
@@ -3337,12 +3474,12 @@
 
   /** New project (name + optional product owners), or the owners of an existing one.
    *  Resolves with { name, owners } or null. */
-  function projectSheet({ title, name = null, chosen = [], okLabel = 'Save' }) {
+  function projectSheet({ title, name = null, chosen = [], okLabel = 'Save', check = null }) {
     return new Promise((resolve) => {
       const picked = new Set(chosen);
       const all = [...new Set([...NAMES.owners, ...chosen])].sort(nameSort);
       sheet(`<h3>${esc(title)}</h3><form autocomplete="off">
-        ${name != null ? `<label class="field"><span>Project name</span><input class="input" name="name" value="${esc(name)}" placeholder="e.g. Main St. renovation" enterkeyhint="next"></label>` : ''}
+        ${name != null ? `<label class="field"><span>Project name</span><input class="input" name="name" value="${esc(name)}" placeholder="e.g. Main St. renovation" enterkeyhint="next"></label><p class="hint warn-txt" data-warn hidden></p>` : ''}
         <div class="field"><span>Product owners${name != null ? ' (optional)' : ''}</span>
           <small class="hint" style="margin:0 0 8px">Who owns the material on this project. Tap to pick. They show first when you add stock here, and if there's only one, it's filled in for you.</small>
           <div class="chips owner-chips"></div>
@@ -3358,12 +3495,14 @@
             box.querySelectorAll('.chip').forEach((c, i) => c.onclick = () => { const n = all[i]; picked.has(n) ? picked.delete(n) : picked.add(n); draw(); });
           };
           const addOwner = () => {
-            const v = f.elements.newOwner.value.trim();
+            let v = tidyName(f.elements.newOwner.value);
             if (!v) return;
+            v = all.find(n => sameName(n, v)) || v;
             if (!all.includes(v)) { all.push(v); all.sort(nameSort); }
             picked.add(v); f.elements.newOwner.value = ''; draw();
           };
           draw();
+          const okd = check && f.elements.name ? warnOnce(f, check) : () => true;
           if (f.elements.name) setTimeout(() => f.elements.name.focus(), 50);
           el.querySelector('[data-a=addOwner]').onclick = addOwner;
           f.elements.newOwner.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addOwner(); } };
@@ -3373,6 +3512,7 @@
             if (f.elements.newOwner.value.trim()) addOwner();
             const nm = f.elements.name ? f.elements.name.value.trim() : null;
             if (f.elements.name && !nm) { toast('Type a project name'); f.elements.name.focus(); return; }
+            if (!okd(nm)) { f.elements.name.scrollIntoView({ block: 'center' }); return; }
             close(); resolve({ name: nm, owners: all.filter(n => picked.has(n)) });
           };
         });
@@ -3412,7 +3552,6 @@
     return d === 1 ? 'yesterday' : `${d} days ago`;
   }
   const fmtStamp = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const slug = (s) => (s || '').normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/[\s_]+/g, '-').toLowerCase().slice(0, 40) || 'project';
 
   const backupPrefs = {
     last: () => ls.get('lastBackup'),
@@ -3495,7 +3634,7 @@
     sheet(`<h3>Back up</h3><p class="desc">Preparing your backup…</p>`);
     let made;
     try { made = await makeBackupFile(); }
-    catch (e) { console.error(e); $sheetRoot.replaceChildren(); toast('Could not make the backup'); return; }
+    catch (e) { console.error(e); dismissAll(); toast('Could not make the backup'); return; }
     fileReadySheet([made.file], {
       title: 'Backup ready',
       desc: `Holds ${esc(countsText(made.counts))}. Keep it somewhere off this phone, like Google Drive, iCloud Drive or an email to yourself.`,
@@ -3612,7 +3751,7 @@
       <div class="list">${projects.map(p => `
         <label class="card row check-row">
           <input type="checkbox" class="check" value="${esc(p.id)}">
-          <div class="grow"><div class="t">${esc(p.name)}${p.archivedAt ? ' <span class="tag">archived</span>' : ''}</div>
+          <div class="grow"><div class="t wrap2">${esc(p.name)}${p.archivedAt ? ' <span class="tag">archived</span>' : ''}</div>
             <div class="s">${plural(p.items, 'product')}</div></div>
         </label>`).join('')}</div>
       <div class="del-bar"><button class="btn out wide" data-a="del" disabled>Delete selected</button></div>
@@ -3652,7 +3791,7 @@
           <label class="card row check-row">
             <input type="checkbox" class="check" value="${esc(it.id)}">
             ${it.photo ? `<img class="thumb" alt="" src="${blobUrl(it.photo)}">` : `<div class="thumb">${ICON.box}</div>`}
-            <div class="grow"><div class="t">${esc(it.partNumber || 'No part number')}</div>
+            <div class="grow"><div class="t wrap2">${esc(it.partNumber || 'No part number')}</div>
               <div class="s">${esc(it.description || '')}${it.description ? ' · ' : ''}${esc(NU(it.stock, it))} in stock</div></div>
           </label>`).join('')}</div>
       </div>`).join('')}
@@ -3751,7 +3890,7 @@
     const cur = countsOf(await DB.exportAll());
     if (!cur.projects && !cur.products && !cur.entries) { toast('There is no data to delete'); return; }
     sheet(`<h3>Delete all data?</h3>
-      <p class="desc warn-box"><b>Everything on this phone will be erased:</b> ${esc(countsText(cur))}. Your settings, like the backup reminder, stay. A safety copy is kept, so you can undo this from Settings › Your data.</p>
+      <p class="desc warn-box"><b>Everything on this phone will be erased:</b> ${esc(countsText(cur))}. Your team members, the units you added and your settings stay. A safety copy is kept, so you can undo this from Settings › Your data.</p>
       <button class="btn wide" data-a="backup">Back up first</button>
       <p class="desc hint">${backupLine()}</p>
       <form>
@@ -3802,15 +3941,14 @@
       .sort((a, b) => nat(pName[a.projectId], pName[b.projectId]) || nat(a.partNumber, b.partNumber) || nat(a.description, b.description));
     const byProduct = {};
     for (const m of data.movements) (byProduct[m.productId] ||= []).push(m);
-    const chrono = (a, b) => a.at.localeCompare(b.at) || a.createdAt.localeCompare(b.createdAt);
-    const tag = projectId ? slug(pName[projectId]) : 'all-projects';
+    const tag = projectId ? pName[projectId] : 'All projects';
     const files = [];
 
     if (which !== 'history') {
       const rows = [['Project', 'Part number', 'Description', 'Unit', 'Storage Location', 'Product Owner', 'Quantity', 'Product total', 'Low-stock warning at', 'Low', 'How many in one box']];
       for (const p of products) {
         const moves = byProduct[p.id] || [];
-        const total = moves.reduce((a, m) => a + m.delta, 0);
+        const total = DB.q2(moves.reduce((a, m) => a + m.delta, 0));
         const low = DB.isLow({ ...p, stock: total }) ? 'Yes' : '';
         const buckets = DB.bucketsOf(moves).filter(b => b.qty !== 0);
         const base = [pName[p.projectId], p.partNumber || '', p.description || '', unitOf(p).one];
@@ -3818,22 +3956,21 @@
         if (!buckets.length) rows.push([...base, '', '', 0, ...tail]);
         for (const b of buckets) rows.push([...base, orName(b.location), orName(b.owner), b.qty, ...tail]);
       }
-      files.push(csvFile(`inventory-stock-${tag}-${toDateInput()}.csv`, rows));
+      files.push(csvFile(`${reportFileName('Stock list', tag, toDateInput())}.csv`, rows));
     }
     if (which !== 'stock') {
       const rows = [['Date', 'Time', 'Project', 'Part number', 'Description', 'Unit', 'Type', 'Quantity', 'Storage Location', 'Product Owner', 'Moved to Storage Location', 'Moved to Product Owner', 'Team Member', 'Product total after', 'Note', 'Edited']];
       const all = [];
       for (const p of products) {
         let run = 0;
-        for (const m of (byProduct[p.id] || []).slice().sort(chrono)) { run = DB.q2(run + m.delta); all.push({ m, p, after: run }); }
+        for (const m of DB.sortMoves(byProduct[p.id] || [])) { run = DB.q2(run + m.delta); all.push({ m, p, after: run }); }
       }
-      all.sort((a, b) => chrono(a.m, b.m));
-      for (const { m, p, after } of all) {
+      for (const { m, p, after } of DB.sortMoves(all, { get: x => x.m })) {
         const d = new Date(m.at);
         rows.push([toDateInput(d), m.dateOnly ? '' : hhmm(d), pName[p.projectId], p.partNumber || '', p.description || '', unitOf(p).one,
           kindWord(m), ...csvMove(m), orName(m.person), after, m.note || '', m.edits?.length ? 'Yes' : '']);
       }
-      files.push(csvFile(`inventory-history-${tag}-${toDateInput()}.csv`, rows));
+      files.push(csvFile(`${reportFileName('History', tag, toDateInput())}.csv`, rows));
     }
     return { files, products: products.length };
   }
@@ -3960,11 +4097,11 @@
   // build 38: xIn / xOut = the part of movedIn / movedOut that came from or went to another project
   const newAcc = () => ({ start: 0, added: 0, used: 0, count: 0, movedIn: 0, movedOut: 0, xIn: 0, xOut: 0, end: 0, entries: 0, lastUsed: null, _e: new Set() });
   function addLeg(a, leg, m) {
-    if (leg.type === 'in') a.added += leg.q;
-    else if (leg.type === 'out') { a.used -= leg.q; if (!a.lastUsed || m.at > a.lastUsed.at) a.lastUsed = m; }
-    else if (leg.type === 'count') a.count += leg.q;
-    else if (leg.type === 'moveIn') { a.movedIn += leg.q; if (isXfer(m)) a.xIn = DB.q2(a.xIn + leg.q); }
-    else { a.movedOut -= leg.q; if (isXfer(m)) a.xOut = DB.q2(a.xOut - leg.q); }
+    if (leg.type === 'in') a.added = DB.q2(a.added + leg.q);
+    else if (leg.type === 'out') { a.used = DB.q2(a.used - leg.q); if (!a.lastUsed || m.at > a.lastUsed.at) a.lastUsed = m; }
+    else if (leg.type === 'count') a.count = DB.q2(a.count + leg.q);
+    else if (leg.type === 'moveIn') { a.movedIn = DB.q2(a.movedIn + leg.q); if (isXfer(m)) a.xIn = DB.q2(a.xIn + leg.q); }
+    else { a.movedOut = DB.q2(a.movedOut - leg.q); if (isXfer(m)) a.xOut = DB.q2(a.xOut - leg.q); }
     a._e.add(m.id); a.entries = a._e.size;
   }
 
@@ -3980,8 +4117,7 @@
     // product filter: one product id, or (1.11, all projects) a part number across projects
     const products = allProducts.filter(p => st.prod === ALL || p.id === st.prod || invKey(p) === st.prod);
     const pById = Object.fromEntries(products.map(p => [p.id, p]));
-    const moves = data.movements.filter(m => pById[m.productId])
-      .sort((a, b) => a.at.localeCompare(b.at) || a.createdAt.localeCompare(b.createdAt));
+    const moves = DB.sortMoves(data.movements.filter(m => pById[m.productId]));
     // pick lists for the filters, from the projects in scope and their entries
     const lists = { locations: new Set(), owners: new Set(), people: new Set(data.people || []) };
     for (const p of projects) { (p.locations || []).forEach(n => lists.locations.add(n)); (p.owners || []).forEach(n => lists.owners.add(n)); }
@@ -4002,7 +4138,7 @@
     // the Reorder list follow the picked day. Today or later = the stock right now.
     const pastDay = to < toDateInput();
     const dayStock = new Map();
-    if (pastDay) for (const m of data.movements) if (pName[m.projectId] != null && toDateInput(new Date(m.at)) <= to) dayStock.set(m.productId, (dayStock.get(m.productId) || 0) + (m.delta || 0));
+    if (pastDay) for (const m of data.movements) if (pName[m.projectId] != null && toDateInput(new Date(m.at)) <= to) dayStock.set(m.productId, DB.q2((dayStock.get(m.productId) || 0) + (m.delta || 0)));
     const stockOn = (p) => pastDay ? (dayStock.get(p.id) || 0) : p.stock;
     const lowOn = (p) => DB.warns(p) && stockOn(p) <= p.lowStockAt;   // build 39: not when switched off
     const keyOf = (p) => many ? invKey(p) : p.id;
@@ -4028,9 +4164,9 @@
       for (const g of legs) {
         if (!hand.has(m.productId)) hand.set(m.productId, new Map());
         const hk = `${g.l}\u0000${g.o}`, hm = hand.get(m.productId);
-        hm.set(hk, (hm.get(hk) || 0) + g.q);
+        hm.set(hk, DB.q2((hm.get(hk) || 0) + g.q));
         const targets = [total, acc(byProd, m.productId), acc(byLoc, g.l), acc(byOwn, g.o)];
-        for (const a of targets) { a.end += g.q; if (d < from) a.start += g.q; }
+        for (const a of targets) { a.end = DB.q2(a.end + g.q); if (d < from) a.start = DB.q2(a.start + g.q); }
         if (!inRange) continue;
         for (const a of targets) addLeg(a, g, m);
         addLeg(acc(byWho, m.person || ''), g, m);
@@ -4039,7 +4175,7 @@
           const k = keyOf(pById[m.productId]);
           if (!monthly.has(k)) monthly.set(k, new Map());
           const mm = monthly.get(k), ym = d.slice(0, 7);
-          mm.set(ym, (mm.get(ym) || 0) - g.q);
+          mm.set(ym, DB.q2((mm.get(ym) || 0) - g.q));
         }
       }
       if (inRange) entries.push(m);
@@ -4054,8 +4190,8 @@
       if (!places.length) continue;
       const k = invKey(p);
       if (!onHand.has(k)) onHand.set(k, { key: k, product: p, total: 0, rows: [] });
-      const o = onHand.get(k), qty = places.reduce((a, b) => a + b.qty, 0);
-      o.total += qty;
+      const o = onHand.get(k), qty = DB.q2(places.reduce((a, b) => a + b.qty, 0));
+      o.total = DB.q2(o.total + qty);
       o.rows.push({ product: p, project: pName[p.projectId], qty, places });
     }
     // 1.17 simple tables, in part-number order. In All projects, the same part number in
@@ -4074,13 +4210,13 @@
       const lv = DB.warns(p) ? p.lowStockAt : null;
       if (a.end || lowOn(p) || lv != null) o.projects.push([pName[p.projectId], a.end, lowOn(p), lv]);
       if (lv != null) o.levels.push({ end: a.end, level: lv });
-      for (const [hk, q] of hand.get(p.id) || []) { const l = hk.split('\u0000')[0]; if (q) o.places.set(l, (o.places.get(l) || 0) + q); }
+      for (const [hk, q] of hand.get(p.id) || []) { const l = hk.split('\u0000')[0]; if (q) o.places.set(l, DB.q2((o.places.get(l) || 0) + q)); }
     }
     // 1.20: Low at and Left before low. One copy: its number. Several projects: Low at is
     // listed per project, and Left before low is the closest one (smallest).
     for (const o of simple.values()) {
       o.lowAt = o.copies === 1 && o.levels.length ? o.levels[0].level : null;
-      o.left = o.levels.length ? Math.min(...o.levels.map(x => x.end - x.level)) : null;
+      o.left = o.levels.length ? DB.q2(Math.min(...o.levels.map(x => x.end - x.level))) : null;
     }
     if (st.secs?.sortLow && DB.warnOn()) {
       const ordered = [...simple.values()].sort((a, b) => (a.left == null) - (b.left == null) || (a.left ?? 0) - (b.left ?? 0));
@@ -4088,7 +4224,7 @@
     }
     const used = [...monthly].map(([k, mm]) => {
       const p = products.find(x => keyOf(x) === k);
-      return { key: k, product: p, months: mm, total: [...mm.values()].reduce((x, y) => x + y, 0) };
+      return { key: k, product: p, months: mm, total: DB.q2([...mm.values()].reduce((x, y) => x + y, 0)) };
     }).filter(x => x.total).sort((a, b) => pnSort(a.product, b.product));
     // Reorder list: low right now (current stock), one row per project
     const reorder = allProducts.filter(p => lowOn(p) && (st.prod === ALL || p.id === st.prod || invKey(p) === st.prod)).sort(pnSort)
@@ -4134,7 +4270,7 @@
     </div>`;
   }
 
-  const setPreview = (on) => document.documentElement.classList.toggle('previewing', on);
+  const setPreview = (on) => { document.documentElement.classList.toggle('previewing', on); pump(); };
 
   async function viewReports() {
     setChrome({ title: 'Reports' });
@@ -4324,7 +4460,7 @@
         <details class="more-filters secs-box" ${st.secsOpen ? 'open' : ''}>
           <summary>What's in the report (${nOn} of ${TOP_SECS.length})</summary>
           <div class="secs-now">${onNames.length ? esc(onNames.join(' · ')) : 'Nothing ticked yet'}</div>
-          ${asOf ? `<p class="hint" style="margin:6px 0 0">The greyed-out boxes need a date range, so they're left out of an As of a day report.${nOff ? ` ${nOff === 1 ? 'One ticked box is' : `${nOff} ticked boxes are`} left out.` : ''}</p>` : ''}
+          ${asOf ? `<p class="hint" style="margin:6px 0 0">The grayed-out boxes need a date range, so they're left out of an As of a day report.${nOff ? ` ${nOff === 1 ? 'One ticked box is' : `${nOff} ticked boxes are`} left out.` : ''}</p>` : ''}
           ${['simple', 'details'].map(g => `<div class="secs-h">${g === 'simple' ? 'Simple' : 'Details'}</div>
             ${REP_SECTIONS.filter(x => x[3] === g && (DB.warnOn() || !LOW_SECS.includes(x[0]))).map(([k, l, d, , parent]) => `<label class="ck ${parent ? 'sub' : ''}">
               <input type="checkbox" name="sec-${k}" ${st.secs[k] ? 'checked' : ''} ${(parent && !st.secs[parent]) || (asOf && ASOF_OFF.includes(k)) ? 'disabled' : ''}>
@@ -4456,9 +4592,9 @@
     return st;
   })();
   const saveAct = () => ls.set('activity', JSON.stringify(actState));
-  /** Opens Find activity with these filters (the rest back to All, every kind ticked unless given). */
+  /** Opens Find activity with these filters (the rest back to All, every kind ticked, All time unless given). */
   function openActivity(over) {
-    Object.assign(actState, { ...actDefaults(), kinds: Object.fromEntries(ACT_KINDS.map(k => [k[0], true])), period: actState.period }, over);
+    Object.assign(actState, { ...actDefaults(), kinds: Object.fromEntries(ACT_KINDS.map(k => [k[0], true])), period: 'all' }, over);
     saveAct(); go('#/reports/activity');
   }
   function actRange(st, firstDay) {
@@ -4488,7 +4624,7 @@
     const [from, to] = actRange(st, firstDay);
     const q = st.q.trim().toLowerCase();
     const words = q ? q.split(/\s+/) : [];
-    const found = [];
+    let found = [];
     for (const m of data.movements) {
       const p = pById[m.productId];
       if (!p || pName[m.projectId] == null) continue;
@@ -4514,7 +4650,7 @@
         || (isXfer(m) && !st.proj && pName[m.peerProjectId] != null && !archived.has(m.peerProjectId)));
       found.push({ m, p, legs: m.kind === 'move' && legs.length === 2 ? [legs[0]] : legs, ways, internal });
     }
-    found.sort((a, b) => b.m.at.localeCompare(a.m.at) || (b.m.createdAt || '').localeCompare(a.m.createdAt || ''));
+    found = DB.sortMoves(found, { newest: true, get: x => x.m });
     // By product: one row per part number (and per project when one project is picked)
     const byProd = new Map();
     for (const f of found) {
@@ -4525,7 +4661,7 @@
         const q2 = f.m.kind === 'move' ? f.m.qty : t === 'count' ? f.m.delta : Math.abs(f.m.delta);
         row.n[t] = DB.q2(row.n[t] + q2);
         if (f.internal && t in row.inner) row.inner[t] = DB.q2(row.inner[t] + q2);
-        if (t !== 'count') row.projects.set(pName[f.m.projectId], (row.projects.get(pName[f.m.projectId]) || 0) + q2);
+        if (t !== 'count') row.projects.set(pName[f.m.projectId], DB.q2((row.projects.get(pName[f.m.projectId]) || 0) + q2));
       }
     }
     const rows = [...byProd.values()].sort((a, b) => nat(a.product.partNumber || a.product.description, b.product.partNumber || b.product.description));
@@ -4539,6 +4675,7 @@
     const st = actState;
     let r = await findActivity(st);
     if (st.proj && !r.projects.some(p => p.id === st.proj)) { st.proj = ''; r = await findActivity(st); }
+    if (st.prod !== ALL && !r.products.some(([k]) => k === st.prod)) { st.prod = ALL; r = await findActivity(st); }   // renamed or deleted
     const nat = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     const opts = (set, cur) => [...set].sort((a, b) => (a === '') - (b === '') || nat(a, b))
       .map(n => `<option value="${esc(n)}" ${cur === n ? 'selected' : ''}>${esc(n || NOT_SET)}</option>`).join('');
@@ -4558,7 +4695,7 @@
             ${projOptionsHtml(r.projects, st.proj)}
           </select></label>
         <div class="field"><span>Dates</span>
-          <select class="input" name="period" aria-label="Dates">${ACT_PERIODS.map(([k, l]) => `<option value="${k}" ${st.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <select class="input period-sel" name="period" aria-label="Dates">${ACT_PERIODS.map(([k, l]) => `<option value="${k}" ${st.period === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <div class="daterow">
             <input class="input" type="date" name="from" value="${r.from}" max="${toDateInput()}" aria-label="From">
             <span class="muted">to</span>
@@ -4635,13 +4772,13 @@
         </div>
         ${!kinds.length ? `<div class="card empty" style="padding:24px">Tap at least one button under <b>What happened</b>.</div>`
         : !r.found.length ? `<div class="card empty act-empty" style="padding:20px">
-            <b>Nothing found</b>No ${kinds.length < ACT_KINDS.length ? `${esc(kinds.map(k => k[2].toLowerCase()).join(', '))} ` : ''}entries ${r.from === r.to ? `on ${esc(fmtDay(r.from))}` : 'in these dates'}${bits.length > 1 || st.q.trim() ? ' with these filters' : ''}.
+            <b>Nothing found</b>No ${kinds.length < ACT_KINDS.length ? `${esc(orList(kinds.map(k => k[0] === 'count' ? 'count fix' : k[2].toLowerCase())))} ` : ''}entries ${r.from === r.to ? `on ${esc(fmtDay(r.from))}` : 'in these dates'}${bits.length > 1 || st.q.trim() ? ' with these filters' : ''}.
             ${st.period !== 'all' ? `<div class="no-print" style="margin-top:12px">Look further back:</div>
             <div class="act-wider no-print">${[['week', 'This week'], ['month', 'This month'], ['3months', 'Last 3 months'], ['all', 'All time']]
               .filter(([k]) => k !== st.period).map(([k, l]) => `<button type="button" class="chip" data-period="${k}">${l}</button>`).join('')}</div>` : ''}
           </div>`
         : `<div class="card stat-row act-sum">
-            ${oneWay && oneUnit ? `<div><b class="${outWay ? 'out-txt' : inWay ? 'in-txt' : ''}">${N(units)}</b><span>${esc(uWord(oneUnit, units))} ${outWay ? 'taken' : 'in'}</span></div>` : ''}
+            ${oneWay && oneUnit ? `<div><b class="${outWay ? 'out-txt' : inWay ? 'in-txt' : ''}">${N(units)}</b><span>${esc(`${uTail(oneUnit, units)} ${outWay ? 'taken' : 'in'}`.trim())}</span></div>` : ''}
             <div><b>${r.rows.length}</b><span>${r.rows.length === 1 ? 'product' : 'products'}</span></div>
             <div><b>${r.found.length}</b><span>${r.found.length === 1 ? 'entry' : 'entries'}</span></div>
           </div>
@@ -4651,7 +4788,7 @@
             <tbody>${r.rows.map(x => `<tr><td><div class="rp-pn">${esc(x.product.partNumber || x.product.description || 'Untitled')}</div>
                 ${x.product.partNumber && x.product.description ? `<div class="rp-ds">${esc(x.product.description)}</div>` : ''}
                 ${unitLineHtml(x.product)}
-                ${many && x.projects.size ? `<div class="rp-ds">${[...x.projects].sort((a, b) => nat(a[0], b[0])).map(([n, q]) => `${esc(n)}${x.projects.size > 1 && oneWay ? ` ${q}` : ''}`).join(' · ')}</div>` : ''}</td>
+                ${many && x.projects.size ? `<div class="rp-ds">${[...x.projects].sort((a, b) => nat(a[0], b[0])).map(([n, q]) => `${esc(n)}${x.projects.size > 1 && oneWay ? ` ${N(q)}` : ''}`).join(' · ')}</div>` : ''}</td>
                 ${cols.map(k => `<td class="n ${x.n[k[0]] ? '' : 'zero'}">${k[0] === 'count' && x.n.count ? signed(x.n.count) : N(x.n[k[0]])}</td>`).join('')}
                 ${sameWay ? `<td class="n"><b>${N(DB.q2(flow.reduce((b, k) => b + net(x, k[0]), 0)))}</b></td>` : ''}</tr>`).join('')}
               ${r.rows.length > 1 && oneUnit ? `<tr class="tot"><td>All products</td>${cols.map(k => { const s = DB.q2(r.rows.reduce((a, x) => a + x.n[k[0]], 0)); return `<td class="n">${k[0] === 'count' && s ? signed(s) : N(s)}</td>`; }).join('')}${sameWay ? `<td class="n">${N(units)}</td>` : ''}</tr>` : ''}
@@ -4661,7 +4798,7 @@
           <ul class="card hist act-list">${days.map(dd => `<li class="act-day">${esc(dayName(dd.d))}</li>${dd.items.map(({ m, p }) => `
             <li data-p="${esc(p.id)}">${histItemHtml(m, ` · ${esc(productName(p))}`, p).replace(/<div class="when">[^<]*<\/div>/, `<div class="when">${m.dateOnly ? '' : `${esc(new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))} · `}${esc(r.pName[m.projectId])}</div>`)}</li>`).join('')}`).join('')}</ul>
           <p class="hint no-print">Tap an entry to open the product.</p>`}
-        <button class="btn primary wide no-print" data-a="preview" style="margin-top:14px">Preview</button>
+        <button class="btn primary wide no-print" data-a="preview" style="margin-top:14px">Preview report</button>
         <div class="actions no-print">
           <button class="btn" data-a="pdf">Print / save PDF</button>
           <button class="btn" data-a="csv">Share spreadsheet</button>
@@ -4847,8 +4984,8 @@
         <label class="lbl" for="lookSel">Theme</label>
         <select id="lookSel" class="input" name="look">${LOOKS.map(([k, t]) => `<option value="${k}" ${lookPrefs.get() === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <div class="gap"></div>
-        <div class="lbl">Colour</div>
-        <div class="swatches" role="radiogroup" aria-label="Colour">${COLOURS.map(([k, t, hex]) => `
+        <div class="lbl">Color</div>
+        <div class="swatches" role="radiogroup" aria-label="Color">${COLOURS.map(([k, t, hex]) => `
           <label class="swatch"><input type="radio" name="colour" value="${k}" ${lookPrefs.colour() === k ? 'checked' : ''}><i style="background:${hex}"></i>${t}</label>`).join('')}
         </div>
         <p class="s">Used for buttons, links and the tab you're on. Green for Add and red for Remove always stay the same.</p>
@@ -4915,10 +5052,10 @@
           <div class="grow"><div class="t danger-txt">Delete projects</div><div class="s">Pick one or more projects to delete, with their products, photos and History</div></div>${ICON.chev}
         </a>
         <button class="card row" data-a="wipe">
-          <div class="grow"><div class="t danger-txt">Delete all data</div><div class="s">Erase every project, product, photo, storage location, product owner and History entry on this phone</div></div>${ICON.chev}
+          <div class="grow"><div class="t danger-txt">Delete all data</div><div class="s">Erase every project, product, photo, storage location, product owner and History entry on this phone. Team members, units you added and your settings stay.</div></div>${ICON.chev}
         </button>
       </div>`;
-    const frag = h(`<div class="lists">${tabs}<div class="sub-body">${sub === 'app' ? appPage : dataPage}</div></div>`);
+    const frag = h(`<div class="lists settings">${tabs}<div class="sub-body">${sub === 'app' ? appPage : dataPage}</div></div>`);
     frag.querySelectorAll('[data-sub]').forEach(a => a.onclick = (e) => {
       e.preventDefault();
       const to = a.dataset.sub;
@@ -4944,7 +5081,7 @@
     if (lk) lk.onchange = (e) => { lookPrefs.set(e.target.value); toast(`Theme: ${LOOKS.find(l => l[0] === e.target.value)[1]}`); };
     frag.querySelectorAll('[name=colour]').forEach(r => r.onchange = (e) => {
       lookPrefs.setColour(e.target.value);
-      toast(`Colour: ${COLOURS.find(c => c[0] === e.target.value)[1]}`);
+      toast(`Color: ${COLOURS.find(c => c[0] === e.target.value)[1]}`);
     });
     const lw = frag.querySelector('[name=lowWarn]');
     if (lw) lw.onchange = (e) => {
@@ -5010,9 +5147,10 @@
         `The bar at the bottom has five tabs: <b>Projects</b> (your projects and their products), <b>Inventory</b> (every product from every project), <b>Lists</b> (storage locations, product owners, team members), <b>Reports</b> and <b>Settings</b>.`,
         `Tap a tab to switch, or swipe left or right on a tab's main screen.`,
         `<b>Lists</b> and <b>Settings</b> have pages of their own (tap the names at the top). Swiping goes through those first.`,
-        `Settings › <b>App</b>: What's New, Help, About, Share this app. Settings › <b>Your data</b>: backup, restore, export, storage and deleting.`,
+        `Settings › <b>App</b>: What's New, Help, Appearance (theme and color), Warnings (low-stock warnings on or off), About, Share this app. Settings › <b>Your data</b>: backup, restore, export, storage and deleting.`,
         `Going back to <b>Projects</b> opens the project or product you had open. Tap <b>Projects</b> again for the list of projects.`,
-        `The tabs hide while you fill in a product form.`]],
+        `Your phone's <b>Back</b> button closes what is open on top first, like a form, the scanner, a photo or Preview report. Press it again to leave the screen.`,
+        `The tabs hide while you fill in a product form. Leaving <b>Edit product and photos</b> with unsaved changes asks first.`]],
       ['Projects', [
         `Each project keeps its own inventory.`,
         `<b>New project:</b> on the <b>Projects</b> tab, tap <b>New project</b>, type a name and tap the product owners who own the material (or type a new one).`,
@@ -5025,7 +5163,7 @@
         `Stock still there? The app tells you how many products still have stock. Move them to your next job first: open each product, tap <b>⇄ Move</b> and pick the <b>Project</b> under Move to.`,
         `When the last unit leaves a project, the app asks if you want to archive it. Tap <b>Not now</b> to keep it.`,
         `An archived project is hidden from Projects, the Inventory tab, the Add inventory and Move project lists, low-stock counts and the Lists tab totals. Nothing is deleted.`,
-        `<b>See them:</b> at the bottom of the Projects tab, tap <b>Archived projects</b>. An archived project is look-only.`,
+        `<b>See them:</b> at the bottom of the Projects tab, tap <b>Archived projects</b>. An archived project is look-only. Tap a History entry to see its details.`,
         `<b>Bring one back:</b> open it and tap <b>Unarchive</b> (or <b>⋮</b> › <b>Unarchive project</b>).`,
         `<b>Reports</b> and <b>Find activity</b> list archived projects under <b>Archived</b> at the bottom of the Project list. <b>All projects</b> leaves them out.`,
         `Backups and <b>Export to spreadsheet</b> keep them. Export's <b>All projects (with archived)</b> includes them.`]],
@@ -5047,7 +5185,7 @@
         `<b>Feet, meters and units you add</b> can have decimals, like 12.5. Each, Box, Bag and Spool are whole numbers.`,
         `<b>Box:</b> fill in <b>How many in one box?</b> if you like. The product shows <b>Box of 100</b> as a reminder. Counts stay in boxes.`,
         `The unit shows next to every number: lists, product pages, Add, Remove and Move, History, Reports and the spreadsheets (in a <b>Unit</b> column).`,
-        `A part number has the same unit in every project. A part number already in another project brings its unit with it.`,
+        `A part number has the same unit in every project. A part number already in another project brings its unit with it. Pick a different one and the app asks before it changes the other projects.`,
         `<b>Change it:</b> on the product page tap <b>⋮</b> › <b>Edit product and photos</b>. The numbers stay the same, only what they count changes, in every project (archived ones too). Changing Feet or Meters to Each, Box, Bag or Spool offers to round any decimals, saved as Count corrections.`,
         `Because boxes, feet and rolls don't add up, lists show how many products, not a total of everything. Report totals add every product's numbers and say so when the units are mixed.`]],
       ['Barcodes and labels', [
@@ -5090,7 +5228,7 @@
         `<b>Add</b> asks for the storage location and product owner. Choose <b>+ New storage location…</b> or <b>+ New product owner…</b> to type a new one. Names the project uses show first, under <b>This project</b>.`,
         `<b>Remove</b> asks where the stock comes from, and won't take more than that spot holds.`,
         `<b>All</b> (next to − and + on Remove and Move): after you pick where it comes from, tap <b>All</b> to take everything at that spot. It shows how many are there, like <b>All 24</b>.`,
-        `A past date can't take stock from a spot before it got there. If you see that message, pick a later date, or change the date the stock was added (tap that entry in History, then <b>Edit</b>).`,
+        `On a past date, stock added that day counts before stock removed that day, whichever you enter first. A past date can't take stock from a spot before the day it got there. If you see that message, pick a later date, or change the date the stock was added (tap that entry in History, then <b>Edit</b>).`,
         `<b>Move</b> takes stock from one storage location or product owner to another (for example Bin A to the truck, or to a new owner). The total stays the same; History shows one "Moved" entry.`,
         `<b>Move to another project</b> (leftover stock going to a new job): in <b>Move</b>, under <b>Move to</b>, pick the <b>Project</b>, then the storage location and product owner there. If the product isn't in that project yet, it's added there with the same description, photos and barcode (the low-stock warning starts off).`,
         `A move between projects shows in both Histories: "Moved 10 to Eastside" in one and "Moved 10 from Westgate" in the other. Tap either one to see both ends. <b>Edit</b>, <b>Delete</b> and <b>Undo</b> change both projects. Reports count it as moved out and moved in, not as added or used: a one-project report shows <b>Moved to other projects</b> and <b>Moved from other projects</b> under each product and in the Totals.`,
@@ -5120,8 +5258,9 @@
         `Tap <b>🔎 See what came in and went out</b> to open Find activity for it.`,
         `<b>Location photos:</b> tap <b>+ Add photo</b>, take or choose a photo, and name it (like Door or Shelves). Add as many as you like.`,
         `Tap a photo to see it full size: swipe, pinch or double-tap to zoom, and use <b>Rename</b> or <b>Delete</b> at the bottom.`,
-        `Tap a team member to see how much they added, removed and moved, and their latest entries. Tap <b>🔎 Search what they added, removed and moved</b> to open Find activity for them. Tap <b>⋮</b> to rename or remove them.`,
-        `Renaming updates every project and History. Removing takes a name off the list; History keeps it.`]],
+        `Tap a team member to see how much they added, removed and moved, and their latest entries, with each unit on its own. Tap <b>🔎 Search what they added, removed and moved</b> to open Find activity for them. Tap <b>⋮</b> to rename or remove them.`,
+        `Renaming updates every project and History. Renaming to a name that is already on the list combines the two: the app asks first, because it can't be undone. Typing <b>bin a</b> when you have <b>Bin A</b> uses <b>Bin A</b>.`,
+        `Removing takes a name off the list; History keeps it.`]],
       ['Counting a storage location', [
         `Use this to check everything on one shelf, bin or truck at once.`,
         `<b>Start:</b> tap <b>Lists</b> › <b>Storage Locations</b>, tap the location, then <b>✓ Count everything here</b>. Or on the <b>Inventory</b> tab tap <b>⋮</b> › <b>Count a storage location</b> and pick it.`,
@@ -5132,14 +5271,14 @@
         `If stock is added, removed or moved there after you checked a card, the card goes back to unchecked and says <b>Changed since you checked it</b>. Check it again.`,
         `The bar at the top shows how many you've checked. You can leave and come back later: the button then says <b>✓ Continue counting</b>. To throw the count away, tap <b>⋮</b> › <b>Start over</b>.`,
         `<b>Something here that the app has somewhere else?</b> Tap <b>+ Found something else here</b>, pick the project, product and product owner, and enter how many are here. Products already on the count say <b>on this count</b>: change those on their card. Not in the app at all? Use <b>Add inventory</b>.`,
-        `Tap <b>Review and save</b>. You see only the changes (like 24 → 22 each), pick <b>Who counted?</b>, check the note, and tap <b>Save count</b>. Nothing changes before that.`,
+        `Tap <b>Review and save</b>. You see only the changes (like 24 → 22), pick <b>Who counted?</b>, check the note, and tap <b>Save count</b>. Nothing changes before that.`,
         `Each difference is saved as a Count correction in History, Find activity and Reports. Products you didn't check stay as they were.`,
         `The location page then shows <b>Last counted</b>, who did it and how many were corrected.`]],
       ['Reports', [
         `Tap <b>Reports</b>, or open a project and tap <b>⋮</b> › <b>Reports</b>.`,
         `Tap a big button: <b>Stock &amp; reorder</b> (what to reorder, stock, totals), <b>Monthly use</b> (used each month), <b>Project total</b> (first entry to today) or <b>Detailed report</b> (everything, including who added or took what, and when).`,
         `Pick a project or All projects, and the dates from the <b>Dates</b> list.`,
-        `<b>As of a day</b> shows the stock at the end of one day (tap <b>Today</b> for right now). Added and used need a date range, so they are greyed out.`,
+        `<b>As of a day</b> shows the stock at the end of one day (tap <b>Today</b> for right now). Added and used need a date range, so they are grayed out.`,
         `<b>What's in the report:</b> tick the sections you want: Reorder list, Totals, Stock on hand, Used each month, By product, By storage location, By product owner, By team member, By note and Every entry. The app remembers it.`,
         `Stock on hand: tick <b>Added</b>, <b>Used</b>, <b>In stock</b>, <b>Low-stock level</b> and <b>Left before low</b>. Each one shows on its own labelled line under each product. Also <b>Closest to low first</b> and <b>Show storage locations</b>.`,
         `Tap <b>Filters</b> for one storage location, product owner, team member or product.`,
@@ -5154,9 +5293,9 @@
         `Example: to see what was taken from the office, leave <b>Removed</b> and <b>Moved out</b> on and pick <b>Office</b>.`,
         `Results show the total, a <b>By product</b> table and every entry by day. Tap an entry to open the product.`,
         `With no Storage Location picked, moves between storage locations (and, in All projects, between projects) are listed but not counted as taken, because the stock is still yours.`,
-        `Tap <b>Preview</b>, then <b>Print / save PDF</b> or <b>Share spreadsheet</b> to send it.`,
+        `Tap <b>Preview report</b>, then <b>Print / save PDF</b> or <b>Share spreadsheet</b> to send it.`,
         `It remembers your last search. Tap <b>Start over</b> to clear it.`,
-        `You can also open it from a storage location, product owner or team member on the <b>Lists</b> tab.`]],
+        `You can also open it from a storage location, product owner or team member on the <b>Lists</b> tab, or a product on the <b>Inventory</b> tab. It then starts on <b>All time</b>.`]],
       ['Backup, restore and export', [
         `Your inventory is only on this phone, so back up now and then.`,
         `<b>Back up:</b> Settings › <b>Your data</b> › <b>Back up now</b>, then <b>Share or save…</b> (Google Drive, Files, email to yourself) or <b>Save to phone</b> (Downloads).`,
@@ -5164,12 +5303,12 @@
         `When a backup is overdue, a red <b>Last backup</b> line shows at the top of Settings › <b>App</b>, and the Projects screen reminds you after 7 days. Turn the reminder off with <b>Backup reminder</b>.`,
         `<b>Restore:</b> tap <b>Restore from backup</b> and pick the file. Check what's in it, then tap <b>Replace</b> to swap everything on this phone for it.`,
         `Restored the wrong file? Tap <b>Undo last restore</b>.`,
-        `<b>Export:</b> tap <b>Export to spreadsheet (CSV)</b> (or a project's <b>⋮</b> › <b>Export to spreadsheet (CSV)</b>). Pick a project or All projects, and the <b>Stock list</b> and/or <b>History</b>. Opens in Excel, Google Sheets or Numbers.`]],
+        `<b>Export:</b> tap <b>Export to spreadsheet (CSV)</b> (or a project's <b>⋮</b> › <b>Export to spreadsheet (CSV)</b>). Pick a project or All projects, and the <b>Stock list</b> and/or <b>History</b>. Opens in Excel, Google Sheets or Numbers. Files are named like "Stock list - Westgate - 2026-12-23".`]],
       ['Deleting and Undo', [
         `Tap Settings › <b>Your data</b> and scroll to <b>Delete data</b>.`,
         `<b>Delete inventory:</b> tick products (or <b>Select all</b> under a project) and tap <b>Delete</b>. The projects stay.`,
         `<b>Delete projects:</b> tick the projects and tap <b>Delete</b>.`,
-        `<b>Delete all data:</b> type <b>DELETE</b> to confirm.`,
+        `<b>Delete all data:</b> type <b>DELETE</b> to confirm. Team members, units you added and your settings stay.`,
         `Each one offers <b>Back up first</b>.`,
         `One product: <b>⋮</b> › <b>Delete product</b>. One project: its <b>⋮</b> › <b>Delete project</b>.`,
         `A safety copy is kept. Tap <b>Undo</b> straight away, or <b>Undo last delete</b> in Settings › <b>Your data</b>. Only the last restore or delete can be undone.`]],
@@ -5179,11 +5318,11 @@
         `Person next to you? Tap <b>Show QR code</b> and have them point their camera at it.`,
         `They open the link, then tap <b>Add to Home screen</b> (or <b>Install app</b>) so it opens like an app.`,
         `Each person gets their own separate copy. Nothing you add shows on their phone, and nothing is synced.`]],
-      ['Appearance: theme and colour', [
+      ['Appearance: theme and color', [
         `Go to <b>Settings</b> › <b>App</b> › <b>Appearance</b>.`,
         `<b>Theme</b>: pick <b>Match phone</b> (light or dark, like your phone), <b>Light</b>, <b>Dark</b> or <b>High contrast</b>.`,
         `<b>High contrast</b> is for bright sun on site: black text on white, thick outlines and bold text.`,
-        `<b>Colour</b>: tap <b>Blue</b>, <b>Teal</b>, <b>Purple</b>, <b>Orange</b> or <b>Graphite</b>. It colours buttons, links and the tab you're on. Green for Add and red for Remove always stay the same.`,
+        `<b>Color</b>: tap <b>Blue</b>, <b>Teal</b>, <b>Purple</b>, <b>Orange</b> or <b>Graphite</b>. It colors buttons, links and the tab you're on. Green for Add and red for Remove always stay the same.`,
         `Your choice is kept on this phone, and printed reports are not affected.`]],
       ['Updates and your data', [
         `The app checks for updates when you open it. It refreshes once by itself and shows <b>What's New</b> (also in Settings › <b>App</b>). Your data is not affected.`,
@@ -5253,7 +5392,7 @@
         (el, close) => {
           el.querySelector('[data-a=no]').onclick = () => { close(); resolve(false); };
           el.querySelector('[data-a=ok]').onclick = () => { close(); resolve(true); };
-        });
+        }, { onDismiss: () => resolve(false) });
     });
     if (!ok) return false;
     await DB.setArchived(project.id, true);
@@ -5306,15 +5445,62 @@
   }
 
   // ---------- router ----------
+  // Build 41: the phone's Back button closes what is on top first (a form, the scanner, the
+  // camera, a photo, Preview report) and only then leaves the screen. Each thing on top adds one
+  // history entry for the same address, a "layer", so Back has something to use up. Every
+  // entry's state is { i: its place in this app's history, layer: how many things were on top }.
+  // pump() keeps the two in step: it adds a layer when something opens, and goes back over
+  // the leftover ones when something was closed with its own button.
+  let pos = history.state?.i || 0, shown = location.hash, unwinding = 0;
+  const navQ = [];                 // screen changes waiting for the layers to be used up
+  let leave = null;                // unsaved changes on Edit product: { back }, Back asks first
+  history.replaceState({ i: pos, layer: history.state?.layer || 0 }, '');
+  const depthNow = () => history.state?.layer || 0;
+  const wantDepth = () => $sheetRoot.children.length + (document.documentElement.classList.contains('previewing') ? 1 : 0) + (leave ? 1 : 0);
+  function pump() {
+    while (!unwinding) {
+      const have = depthNow(), want = navQ.length ? 0 : wantDepth();
+      if (have > want) {
+        unwinding = setTimeout(() => { unwinding = 0; pump(); }, 800);   // in case the browser ignores it
+        history.go(want - have);
+      } else if (navQ.length) navQ.shift()();
+      else if (have < want) history.pushState({ i: pos, layer: have + 1 }, '');
+      else return;
+    }
+  }
+  const setLeave = (x) => { leave = x; pump(); };
+  /** Clears what is on top, then runs fn (a screen change). Runs right away when nothing is on top. */
+  function settle(fn) { leave = null; dismissAll(); navQ.push(fn); pump(); }
+  async function askLeave() {
+    const back = leave?.back;
+    if (await confirmSheet('Leave without saving?', 'The changes you made to this product will be lost.', 'Discard changes', 'Keep editing')) goBack(back);
+  }
+  const tryBack = (hash) => { if (leave) askLeave(); else goBack(hash); };
+
+  window.addEventListener('popstate', () => {
+    if (location.hash !== shown) return;            // another screen: hashchange does it
+    if (unwinding) { clearTimeout(unwinding); unwinding = 0; pump(); return; }
+    if (depthNow() < wantDepth()) {                 // Back was pressed with something on top
+      const top = $sheetRoot.lastElementChild;
+      if (top) top._dismiss?.();
+      else if (document.documentElement.classList.contains('previewing')) { setPreview(false); window.scrollTo(0, 0); }
+      else if (leave) askLeave();
+    }
+    pump();
+  });
+
   /** Return to the parent screen: pop history when we came from it, else replace. */
   function goBack(hash) {
-    if (history.length > 1 && ss.get('nav')) history.back();
-    else go(hash, true);
+    settle(() => {
+      if (pos > 0) { history.back(); return; }
+      history.replaceState({ i: pos, layer: 0 }, '', hash); shown = location.hash; render();
+    });
   }
 
   function go(hash, replace = false) {
-    ss.set('nav', '1');
-    if (replace) { history.replaceState(null, '', hash); render(); } else location.hash = hash;
+    settle(() => {
+      if (replace) { history.replaceState({ i: pos, layer: 0 }, '', hash); shown = location.hash; render(); } else location.hash = hash;
+    });
   }
 
   // 1.25: the floating Add inventory / New project button shrinks to a round + while
@@ -5418,7 +5604,8 @@
   let renderSeq = 0;
   async function render() {
     const seq = ++renderSeq;
-    if (!/^#\/reports/.test(location.hash)) setPreview(false);
+    leave = null;
+    setPreview(false);
     const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
     let node;
     try {
@@ -5452,6 +5639,7 @@
       node = h(`<div class="empty"><b>Something went wrong</b>${esc(err.message || err)}</div>`);
     }
     if (seq !== renderSeq) return;
+    justRenamed = null;
     const keepScroll = render.lastHash === location.hash;
     const y = window.scrollY;
     $view.replaceChildren(node);
@@ -5465,7 +5653,13 @@
     urls = urls.filter(u => live.has(u) || (URL.revokeObjectURL(u), false));
   }
 
-  window.addEventListener('hashchange', () => { ss.set('nav', '1'); $sheetRoot.replaceChildren(); render(); reloadIfUpdated(); });
+  window.addEventListener('hashchange', () => {
+    leave = null; dismissAll();
+    if (history.state?.i == null) { pos++; history.replaceState({ i: pos, layer: 0 }, ''); } else pos = history.state.i;   // new screen, or one we've been on
+    shown = location.hash;
+    clearTimeout(unwinding); unwinding = 0;
+    render(); reloadIfUpdated(); pump();
+  });
   window.addEventListener('pageshow', (e) => { if (e.persisted) render(); });
 
   // ---------- boot ----------
@@ -5497,7 +5691,7 @@
     location.reload();
   }
   // Re-check when a sheet closes (sheets are removed from #sheetRoot).
-  new MutationObserver(() => setTimeout(reloadIfUpdated, 300)).observe($sheetRoot, { childList: true });
+  new MutationObserver(() => { pump(); setTimeout(reloadIfUpdated, 300); }).observe($sheetRoot, { childList: true });
 
   if (canSW) {
     const hadController = !!navigator.serviceWorker.controller;

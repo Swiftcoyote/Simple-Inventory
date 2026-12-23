@@ -291,12 +291,26 @@ const DB = (() => {
     e.code = 'NEGATIVE'; return e;
   }
 
+  /** Build 41: the order entries count in. An entry with only a date (one the person dated to a
+   *  past day) has no real time, so on its day added stock comes first, then everything that
+   *  has a time, then moves, then removed stock. Before, the hidden time it was typed at was
+   *  used, which could refuse a removal dated the same day as its delivery. */
+  function orderKey(m) {
+    const t = new Date(m.at), p = (n) => String(n).padStart(2, '0');
+    const rank = !m.dateOnly ? 1 : m.kind === 'move' || isXfer(m) ? 2 : m.delta > 0 ? 0 : 3;
+    return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}|${rank}|${m.dateOnly ? m.createdAt || '' : m.at}|${m.createdAt || ''}`;
+  }
+  /** A sorted copy of a list of entries, oldest first (or newest first). get(x) = the entry in x. */
+  function sortMoves(list, { newest = false, get = (x) => x } = {}) {
+    const dir = newest ? -1 : 1;
+    return list.map(x => [orderKey(get(x)), x]).sort((a, b) => a[0] < b[0] ? -dir : a[0] > b[0] ? dir : 0).map(x => x[1]);
+  }
+
   /** 1.28: walks entries in date order and returns the first time a place goes below 0
    *  that it didn't already in `prev` (so old data that is already off never blocks an
    *  unrelated change): { location, owner, qty, at, dateOnly } or null. This stops a
    *  back-dated removal (or move) from taking stock before it was there. */
   function firstNewDip(prev, next) {
-    const order = (a, b) => a.at.localeCompare(b.at) || (a.createdAt || '').localeCompare(b.createdAt || '');
     const walk = (moves, onStep) => {
       const run = new Map();
       const add = (l, o, n, m) => {
@@ -304,7 +318,7 @@ const DB = (() => {
         const q = q2((run.get(k) || 0) + n); run.set(k, q);
         if (n < 0) return onStep(k, q, l || '', o || '', m);
       };
-      for (const m of moves.slice().sort(order)) {
+      for (const m of sortMoves(moves)) {
         const r = m.kind === 'move' ? add(m.location, m.owner, -m.qty, m) ?? add(m.toLocation, m.toOwner, m.qty, m)
           : add(m.location, m.owner, m.delta, m);
         if (r) return r;
@@ -678,7 +692,7 @@ const DB = (() => {
   // ---------- movements ----------
   async function listMovements(productId) {
     const items = await getAll('movements', 'productId', productId);
-    return items.sort((a, b) => (b.at.localeCompare(a.at)) || b.createdAt.localeCompare(a.createdAt));
+    return sortMoves(items, { newest: true });
   }
 
   const PLACE_FIELDS = ['location', 'owner', 'toLocation', 'toOwner', 'person'];
@@ -972,7 +986,7 @@ const DB = (() => {
     listProducts, getProduct, saveProduct, deleteProduct,
     listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
     getLocCounts, saveLocCount, getCountDrafts, setCountDraft,
-    bucketsOf, firstNewDip, isLow, warns, warnOn, setWarnings, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
+    bucketsOf, sortMoves, firstNewDip, isLow, warns, warnOn, setWarnings, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
     listPeople, addPerson, renamePerson, removePerson, listUnits, addUnit, q2,
     exportAll, replaceAll, beforeRestore,
