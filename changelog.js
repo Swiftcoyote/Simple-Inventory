@@ -4,6 +4,17 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.37', build: 42, date: '2026-12-23',
+    title: 'Remove several products at once',
+    changes: [
+      'New: − Remove several products, above the list in a project and on the Inventory tab. Tick what you used, enter how many of each, and save it all with one date, team member and note.',
+      'Products stored in more than one spot show a box for each spot. All takes everything at a spot.',
+      'Scan a barcode to tick a product.',
+      'Undo puts everything back in one tap. Each product still gets its own entry in its History.',
+      'What you ticked is kept until the end of the day if you leave the screen before saving.',
+    ],
+  },
+  {
     version: '1.36', build: 41, date: '2026-12-23',
     title: 'Fixes from the full app review',
     changes: [

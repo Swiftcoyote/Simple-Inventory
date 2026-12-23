@@ -1419,6 +1419,7 @@
     setChrome({
       title: project.name, back: arch ? '#/archived' : '#/',
       menu: () => menuSheet(project.name, [
+        ...(arch ? [] : [{ label: 'Remove several products', run: () => go(`#/p/${id}/remove`) }]),
         { label: 'Reports', run: () => { repState.proj = id; repState.prod = ALL; saveRep(); go('#/reports', true); } },
         { label: 'Product owners for this project', run: async () => {
           const r = await projectSheet({ title: 'Product owners for this project', chosen: project.owners || [] });
@@ -1482,6 +1483,7 @@
           ${lowCount ? `<button class="filter ${lowOnly ? 'on' : ''}" id="lowOnly" aria-pressed="${lowOnly}">Low (${lowCount})</button>` : ''}
           ${viewSwitchHtml()}
         </div>
+        ${!arch && stock.some(r => r.project.id === id) ? removeManyBtn(`#/p/${id}/remove`) : ''}
         <div class="list" id="plist"></div>`
       : `<div class="empty">${ICON.camera}<b>No products yet</b>${arch ? 'This project had no products.' : 'Tap <i>Add inventory</i> to snap a photo and record a part.'}</div>`}
       ${arch ? '' : `<button class="fab" id="newProd" aria-label="Add inventory">${ICON.plus}<span class="fab-txt">Add inventory</span></button>`}
@@ -2256,6 +2258,249 @@
       } },
     ]);
   }
+  // ---------- remove several products at once (1.37) ----------
+  // Tick what was used, enter how many from each place, then save it all with one date,
+  // team member and note. What is ticked is kept on this phone until the end of the day,
+  // per project, so leaving the screen (or the phone closing the app) doesn't lose it.
+  const removePicks = {
+    all() { try { const d = JSON.parse(ls.get('removePicks')); return d && d.day === toDateInput() ? d.proj : {}; } catch { return {}; } },
+    get(pid) { return this.all()[pid] || {}; },
+    set(pid, picks) {
+      const proj = this.all();
+      if (Object.keys(picks).length) proj[pid] = picks; else delete proj[pid];
+      ls.set('removePicks', JSON.stringify({ day: toDateInput(), proj }));
+    },
+  };
+  /** The button above a product list that opens the screen. */
+  const removeManyBtn = (hash) => `<a class="btn many-btn" href="${hash}">− Remove several products</a>`;
+
+  /** projectId = opened inside that project; without it (Inventory tab) the project is picked on top. */
+  async function viewRemoveMany(projectId = null) {
+    const { rows, projects } = await activeStock();
+    const fromInv = !projectId, back = fromInv ? '#/inventory' : `#/p/${projectId}`;
+    const choices = projects.filter(p => rows.some(r => r.project.id === p.id)).sort((a, b) => natCmp(a.name, b.name));
+    if (fromInv) {
+      const wants = [ss.get('removeProj'), invState.proj, ss.get('invLastProj')];
+      projectId = (choices.length === 1 ? choices[0] : choices.find(p => p.id === wants.find(w => choices.some(c => c.id === w))))?.id || null;
+    }
+    const project = projects.find(p => p.id === projectId) || null;
+    if (!fromInv && !project) return notFound();
+    setChrome({ title: 'Remove several', back });
+    if (fromInv ? !choices.length : !choices.includes(project)) {
+      return h(`<div class="empty">${ICON.box}<b>Nothing in stock</b>There is nothing to remove${fromInv ? '' : ' in this project'}.</div>`);
+    }
+
+    const items = [];            // [{ p, places: [{ key, location, owner, qty }] }]
+    for (const r of rows) {
+      if (r.project.id !== projectId) continue;
+      let it = items.find(x => x.p.id === r.product.id);
+      if (!it) items.push(it = { p: r.product, places: [] });
+      it.places.push({ key: `${r.location}\u0001${r.owner}`, location: r.location, owner: r.owner, qty: r.qty });
+    }
+    items.sort((a, b) => natCmp(productName(a.p), productName(b.p)));
+    // picks[productId][place] = what is typed in that box. Products and places that ran out are dropped.
+    const picks = {}, kept = projectId ? removePicks.get(projectId) : {};
+    for (const it of items) {
+      if (!kept[it.p.id]) continue;
+      picks[it.p.id] = Object.fromEntries(it.places.map(b => [b.key, kept[it.p.id][b.key] ?? '']));
+    }
+    const save = () => removePicks.set(projectId, picks);
+
+    const frag = h(`<div class="many-page">
+      ${fromInv ? `<label class="field"><span>Project</span><select class="input" id="rmProj">
+        ${project ? '' : '<option value="" disabled selected>Choose a project…</option>'}
+        ${choices.map(c => `<option value="${esc(c.id)}" ${c.id === projectId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>`
+      : `<p class="cc-hint">From <b>${esc(project.name)}</b></p>`}
+      ${project ? `<p class="cc-hint">Tick what was used and enter how many. The date, team member and note come next, once for everything.</p>
+        <div class="search-wrap"><input class="search" type="search" placeholder="Search part #, description" autocomplete="off" enterkeyhint="search">
+          <button type="button" class="scan-btn" id="rmScan" aria-label="Scan to tick a product">${ICON.barcode}</button></div>
+        <div class="sel-bar"><span data-a="count" aria-live="polite"></span><button type="button" class="link-btn" data-a="clear">Clear all</button></div>
+        <div id="rmList"></div>
+        <div class="empty" id="rmNone" hidden></div>
+        <div class="cc-foot"><button type="button" class="btn primary wide" data-a="next" disabled></button></div>` : ''}
+    </div>`);
+    const sel = frag.getElementById('rmProj');
+    if (sel) sel.onchange = () => { ss.set('removeProj', sel.value); render(); };
+    if (!project) return frag;
+
+    const list = frag.getElementById('rmList'), none = frag.getElementById('rmNone'), next = frag.querySelector('[data-a=next]');
+    const countEl = frag.querySelector('[data-a=count]'), clearBtn = frag.querySelector('[data-a=clear]'), search = frag.querySelector('.search');
+    /** What a box holds: { n } or { err }. Empty counts as 0. */
+    const readBox = (it, b) => {
+      const raw = String(picks[it.p.id]?.[b.key] ?? '').trim();
+      if (!raw) return { n: 0 };
+      const v = Number(raw);
+      if (isNaN(v) || v < 0) return { err: 'Enter 0 or more' };
+      if (!unitOf(it.p).dec && !Number.isInteger(v)) return { err: 'Whole numbers only' };
+      if (DB.q2(v) > b.qty) return { err: `Only ${NU(b.qty, it.p)} here` };
+      return { n: DB.q2(v) };
+    };
+    const drawBar = () => {
+      const n = Object.keys(picks).length;
+      countEl.textContent = n ? `${plural(n, 'product')} ticked` : 'Nothing ticked yet';
+      clearBtn.hidden = !n;
+      next.disabled = !n;
+      next.textContent = n ? `Next: ${plural(n, 'product')}` : 'Tick what was used';
+    };
+    const cards = new Map();
+    const drawCard = (it) => {
+      const { p, places } = it, on = !!picks[p.id], many = places.length > 1, pack = packText(p);
+      const node = h(`<div class="card many ${on ? 'on' : ''}">
+        <label class="many-top"><input type="checkbox" class="check" ${on ? 'checked' : ''}>
+          ${p.photo ? `<img class="thumb" alt="" src="${blobUrl(p.photo)}">` : `<div class="thumb">${ICON.box}</div>`}
+          <span class="grow"><span class="t">${esc(p.partNumber || 'No part number')}</span>
+            <span class="s">${esc([p.description, pack].filter(Boolean).join(' · '))}</span>
+            <span class="s">${many ? plural(places.length, 'place') : esc(placeLabel(places[0].location, places[0].owner))}</span></span>
+          <span class="rec">In stock<b>${N(p.stock)}</b>${esc(uWord(p, p.stock))}</span></label>
+        ${on ? places.map((b, i) => `<div class="many-line" data-i="${i}">
+          ${many ? `<div class="many-place">${esc(placeLabel(b.location, b.owner))} <span class="muted">(${esc(NU(b.qty, p))})</span></div>` : ''}
+          <div class="stepper"><button type="button" class="qbtn minus" data-s="-1" aria-label="One less">−</button>
+            <input class="input" type="number" ${qtyAttrs(p, 0)} value="${esc(picks[p.id][b.key])}" placeholder="0" aria-label="${esc(`${productName(p)}, removed from ${placeLabel(b.location, b.owner)}`)}" enterkeyhint="done">
+            <button type="button" class="qbtn plus" data-s="1" aria-label="One more">+</button>
+            <button type="button" class="qbtn all" data-a="all"><span>All</span><small>${N(b.qty)}</small></button></div>
+          <div class="many-err" role="alert" hidden></div></div>`).join('') : ''}
+      </div>`).firstElementChild;
+      node.querySelector('.check').onchange = (e) => {
+        if (e.target.checked) picks[p.id] = Object.fromEntries(places.map(b => [b.key, many ? '' : '1']));
+        else delete picks[p.id];
+        save(); drawCard(it); drawBar();
+        cards.get(p.id).querySelector('.check').focus({ preventScroll: true });
+      };
+      node.querySelectorAll('.many-line').forEach(line => {
+        const b = places[+line.dataset.i], q = line.querySelector('input'), errEl = line.querySelector('.many-err'), all = line.querySelector('.all');
+        const paint = () => {
+          const v = readBox(it, b);
+          errEl.hidden = !v.err; errEl.textContent = v.err || '';
+          all.classList.toggle('on', v.n === b.qty);
+        };
+        const set = (v) => { q.value = v; picks[p.id][b.key] = String(v); save(); paint(); };
+        // a half-typed or invalid number reads as '' in a number box: keep it as an error, not as empty
+        q.oninput = () => { picks[p.id][b.key] = q.validity.badInput ? 'x' : q.value; save(); paint(); };
+        q.onkeydown = (e) => { if (e.key === 'Enter') q.blur(); };
+        line.querySelectorAll('[data-s]').forEach(x => x.onclick = () => set(Math.min(b.qty, Math.max(0, DB.q2((parseFloat(q.value) || 0) + (+x.dataset.s))))));
+        all.onclick = () => { set(b.qty); navigator.vibrate?.(15); };
+        paint();
+      });
+      const old = cards.get(p.id);
+      if (old) { node.hidden = old.hidden; old.replaceWith(node); } else list.append(node);
+      cards.set(p.id, node);
+    };
+    const filter = () => {
+      const q = search.value.trim().toLowerCase();
+      let n = 0;
+      for (const it of items) {
+        const ok = !q || `${it.p.partNumber} ${it.p.description}`.toLowerCase().includes(q);
+        cards.get(it.p.id).hidden = !ok; if (ok) n++;
+      }
+      none.hidden = !!n; none.textContent = n ? '' : `Nothing in stock here matches “${search.value.trim()}”.`;
+    };
+    const show = (it) => {
+      search.value = ''; filter();
+      const c = cards.get(it.p.id);
+      c.scrollIntoView({ block: 'center' });
+      return c;
+    };
+    const tick = (it) => { const c = show(it).querySelector('.check'); if (!c.checked) c.click(); };
+    items.forEach(drawCard);
+    drawBar();
+    search.oninput = filter;
+    clearBtn.onclick = async () => {
+      if (!await confirmSheet('Clear everything ticked?', 'Nothing has been removed from your stock yet.', 'Clear all', 'Keep')) return;
+      for (const k of Object.keys(picks)) delete picks[k];
+      save(); items.forEach(drawCard); drawBar();
+    };
+    frag.getElementById('rmScan').onclick = () => scanCode((v, mode) => {
+      const code = mode === 'code' && isStoreBarcode(v);
+      const it = (code && items.find(x => sameBarcode(x.p.barcode, v))) || items.find(x => sameName(x.p.partNumber || '', v));
+      if (it) tick(it); else toast(`${code ? `Barcode ${v}` : v} isn't in stock in ${project.name}`);
+    }, { title: 'Scan to tick' });
+
+    next.onclick = () => {
+      const lines = [];
+      for (const it of items) {
+        if (!picks[it.p.id]) continue;
+        const read = it.places.map(b => ({ b, ...readBox(it, b) }));
+        const bad = read.find(x => x.err);
+        const stop = bad ? bad.err : read.some(x => x.n > 0) ? '' : 'Enter how many, or untick it';
+        if (stop) {
+          show(it).querySelectorAll('.many-line input')[bad ? read.indexOf(bad) : 0].focus({ preventScroll: true });
+          toast(`${productName(it.p)}: ${stop}`); return;
+        }
+        for (const x of read) if (x.n > 0) lines.push({ p: it.p, ...x.b, n: x.n });
+      }
+      removeManySheet(project, lines, { onSaved: () => { for (const k of Object.keys(picks)) delete picks[k]; save(); goBack(back); } });
+    };
+    return frag;
+  }
+
+  /** The last step: everything about to be removed, with one date, team member and note. */
+  async function removeManySheet(project, lines, { onSaved }) {
+    const ids = [...new Set(lines.map(l => l.p.id))];
+    const [notes, people, ...hist] = await Promise.all([
+      DB.recentNotes(project.id).catch(() => []), DB.listPeople(), ...ids.map(id => DB.listMovements(id)),
+    ]);
+    const moves = Object.fromEntries(ids.map((id, i) => [id, hist[i]]));
+    const today = toDateInput();
+    const left = (p) => DB.q2(p.stock - lines.filter(l => l.p.id === p.id).reduce((a, l) => a + l.n, 0));
+    const prodOf = (id) => lines.find(l => l.p.id === id).p;
+    const lowAfter = (p) => DB.isLow({ ...p, stock: left(p) });
+    sheet(`<h3>Remove ${plural(ids.length, 'product')}</h3>
+      <p class="desc" style="margin-top:-8px">From ${esc(project.name)}</p>
+      <div class="card rv-list many-rv">${ids.map(id => {
+        const p = prodOf(id), mine = lines.filter(l => l.p.id === id);
+        return `<div class="rv-row"><span><b>${esc(productName(p))}</b>${mine.map(l =>
+          `<br><small class="desc">${mine.length > 1 ? `${N(l.n)} from ` : ''}${esc(placeLabel(l.location, l.owner))}</small>`).join('')}</span>
+          <span class="many-n"><b>−${esc(NU(DB.q2(p.stock - left(p)), p))}</b><small>${N(left(p))} left${lowAfter(p) ? ' · <i>Low</i>' : ''}</small></span></div>`;
+      }).join('')}</div>
+      <form class="move-form" autocomplete="off">
+        ${dateHtml(today, today)}
+        ${personHtml(people)}
+        ${noteHtml('', 'e.g. 2nd floor, sections 15A')}
+        <div class="actions"><button type="button" class="btn" data-a="no">Back</button>
+          <button class="btn out">Remove</button></div>
+      </form>`, (el, close) => {
+      const f = el.querySelector('form');
+      wirePicks(el);
+      wireNoteChips(el, f.elements.note, notes);
+      el.querySelector('[data-a=no]').onclick = close;
+      let busy = false;
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        const person = readPick(f, 'who');
+        if (person == null) { toast(WHO_MSG); return; }
+        const d = readDate(f, today, null, today);
+        if (!d) return;
+        for (const l of lines) {
+          const dip = dipMsg(moves[l.p.id], null, { kind: 'out', delta: -l.n, ...d, location: l.location, owner: l.owner });
+          if (dip) { toast(`${productName(l.p)}: ${dip}`); return; }
+        }
+        busy = true;
+        let saved;
+        try {
+          saved = await DB.removeMany(lines.map(l => ({ productId: l.p.id, location: l.location, owner: l.owner, qty: l.n })),
+            { ...d, person, note: f.elements.note.value });
+        } catch (err) {
+          busy = false;
+          toast(err.code === 'NEGATIVE' ? `Nothing was removed: ${err.message}` : 'Could not save. Nothing was removed.');
+          return;
+        }
+        lastPerson.set(person);
+        const nLow = ids.filter(id => lowAfter(prodOf(id))).length;
+        close();
+        onSaved();
+        // shown after the screen changes, so it stays up; the archive offer needs the new screen too
+        afterRender = async () => {
+          if (await offerArchiveIfEmpty(project.id)) return;
+          toast(`Removed ${plural(ids.length, 'product')} from ${project.name}${nLow ? ` · ${N(nLow)} low` : ''}`, [{ label: 'Undo', run: async () => {
+            try { await DB.deleteMovements(saved.map(m => m.id)); toast('Undone'); } catch { toast('Could not undo. Check History.'); }
+            render();
+          } }]);
+        };
+      };
+    });
+  }
+
   /** 1.30: saves a move to another project, then a toast with Undo (which takes it out of both). */
   async function transferAction(r, choices) {
     const { product: src, toName, kind, ...data } = r;
@@ -2478,6 +2723,7 @@
 
   async function viewInventory() {
     setChrome({ title: 'Inventory', menu: () => menuSheet('Inventory', [
+      { label: 'Remove several products', run: () => go('#/inventory/remove') },
       { label: 'Count a storage location', run: pickCountLocation },
     ]) });
     const { items, projects } = await inventoryItems();
@@ -2518,6 +2764,7 @@
           ${lowCount ? `<button class="filter ${st.low ? 'on' : ''}" id="lowOnly" aria-pressed="${st.low}">Low (${lowCount})</button>` : ''}
           ${viewSwitchHtml()}
         </div>
+        ${items.some(i => i.rows.some(r => r.product.stock > 0)) ? removeManyBtn('#/inventory/remove') : ''}
         <div class="list" id="ilist"></div>`
       : `<div class="empty">${ICON.box}<b>No products yet</b>Tap <i>Add inventory</i> to add your first product. Products from every project show up here, all in one list.</div>`}
       <button class="fab" id="newInv" aria-label="Add inventory">${ICON.plus}<span class="fab-txt">Add inventory</span></button>
@@ -5233,8 +5480,18 @@
         `<b>Move to another project</b> (leftover stock going to a new job): in <b>Move</b>, under <b>Move to</b>, pick the <b>Project</b>, then the storage location and product owner there. If the product isn't in that project yet, it's added there with the same description, photos and barcode (the low-stock warning starts off).`,
         `A move between projects shows in both Histories: "Moved 10 to Eastside" in one and "Moved 10 from Westgate" in the other. Tap either one to see both ends. <b>Edit</b>, <b>Delete</b> and <b>Undo</b> change both projects. Reports count it as moved out and moved in, not as added or used: a one-project report shows <b>Moved to other projects</b> and <b>Moved from other projects</b> under each product and in the Totals.`,
         `Each form shows the stock there and the total after the change.`,
+        `Used more than one product? See <b>Removing several products at once</b>.`,
         `Add, Remove, Move and Correct stock count ask which <b>Team Member</b> is doing it. Pick a name or choose <b>+ New team member…</b>. Your last pick is filled in next time.`,
         `Made a mistake? Tap <b>Undo</b> at the bottom right after saving.`]],
+      ['Removing several products at once', [
+        `Use this at the end of a job or a day, when you used more than one product.`,
+        `<b>Start:</b> open a project and tap <b>− Remove several products</b> above the list. Or tap it on the <b>Inventory</b> tab and pick the <b>Project</b>. It is also in the <b>⋮</b> menu.`,
+        `Tick each product you used and enter how many. <b>All</b> takes everything at that spot. A product stored in more than one spot shows a box for each: fill in the ones you took from.`,
+        `Tap the barcode button in the search box to scan a product and tick it.`,
+        `Tap <b>Next</b>. Check the list, then pick the date and <b>Team Member</b> and add a note if you like. They are used for every product on the list.`,
+        `Tap <b>Remove</b>. Everything is saved together, and each product gets its own entry in its History.`,
+        `Made a mistake? Tap <b>Undo</b> right after to put it all back. Later on, open the entry in the product's History to edit or delete it.`,
+        `What you ticked is kept if you leave the screen, until the end of the day. Tap <b>Clear all</b> to start over.`]],
       ['Low-stock warning', [
         `Open the product and tap <b>Low-stock warning</b> under the stock (or <b>⋮</b> › <b>Low-stock warning</b>).`,
         `Enter a number. At or below it, the product gets a red <b>Low</b> tag, its project counts it, and the red <b>Low</b> button lists it.`,
@@ -5528,7 +5785,7 @@
   const setSubOf = (hash) => { const m = /^#\/settings(?:\/(app|data))?$/.exec(hash); return m ? (m[1] || lastSet.get()) : null; };
   const isTabRoot = (hash) => /^(#\/?)?$/.test(hash) || hash === '#/inventory' || hash === '#/reports' || !!setSubOf(hash) || !!listSubOf(hash);
   // forms and the delete screens have their own bottom buttons, so no tab bar there
-  const noTabs = (hash) => /^#\/(p\/[^/]+\/new|i\/[^/]+\/edit|inventory\/new|inventory\/[^/]+\/edit|settings\/delete|count\/)/.test(hash);
+  const noTabs = (hash) => /^#\/(p\/[^/]+\/(new|remove)|i\/[^/]+\/edit|inventory\/(new|remove)|inventory\/[^/]+\/edit|settings\/delete|count\/)/.test(hash);
   let slideDir = 0;
 
   function updateTabs() {
@@ -5602,6 +5859,7 @@
   document.addEventListener('touchcancel', () => { swipe = null; }, { passive: true });
 
   let renderSeq = 0;
+  let afterRender = null;          // runs once, after the next screen is drawn
   async function render() {
     const seq = ++renderSeq;
     leave = null;
@@ -5611,6 +5869,7 @@
     try {
       await refreshNames();
       if (parts[0] === 'p' && parts[2] === 'new') node = await viewProductForm(parts[1]);
+      else if (parts[0] === 'p' && parts[2] === 'remove') node = await viewRemoveMany(parts[1]);
       else if (parts[0] === 'p' && parts[2] === 'places') node = await viewLists('locations'); // before 1.10
       else if (parts[0] === 'p' && parts[1]) node = await viewProject(parts[1]);
       else if (parts[0] === 'archived') node = await viewArchived();
@@ -5619,6 +5878,7 @@
       else if (parts[0] === 'settings' && parts[1] === 'new') node = viewWhatsNew();
       else if (parts[0] === 'settings' && parts[1] === 'help') node = viewHelp();
       else if (parts[0] === 'inventory' && parts[1] === 'new') node = await viewProductForm(null, null, true);
+      else if (parts[0] === 'inventory' && parts[1] === 'remove') node = await viewRemoveMany();
       else if (parts[0] === 'inventory' && parts[1] && parts[2] === 'edit') node = await viewProductForm(null, null, false, decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory' && parts[1]) node = await viewInventoryItem(decodeURIComponent(parts[1]));
       else if (parts[0] === 'inventory') node = await viewInventory();
@@ -5651,6 +5911,7 @@
     // free photo URLs no longer on screen
     const live = new Set([...$view.querySelectorAll('img[src^="blob:"]')].map(i => i.getAttribute('src')));
     urls = urls.filter(u => live.has(u) || (URL.revokeObjectURL(u), false));
+    if (afterRender) { const fn = afterRender; afterRender = null; fn(); }
   }
 
   window.addEventListener('hashchange', () => {
