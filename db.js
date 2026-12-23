@@ -726,6 +726,24 @@ const DB = (() => {
     return { product, movement };
   }
 
+  /** 1.37: removes stock from several products in one go: all of it is saved, or none of it.
+   *  items = [{ productId, location, owner, qty }]; { at, dateOnly, person, note } is shared.
+   *  Returns the new entries. */
+  async function removeMany(items, shared) {
+    const list = items.filter(i => q2(i.qty) > 0);
+    if (!list.length) return [];
+    const ids = uniq(list.map(i => i.productId));
+    return change({ productId: ids[0], also: ids.slice(1) }, ({ prods }) => {
+      const t = now();
+      const put = list.map(({ productId, location, owner, qty }) => {
+        if (!prods[productId]) throw new Error('Product not found');
+        return { id: uid(), productId, projectId: prods[productId].p.projectId,
+          ...entryFields({ ...shared, at: shared.at || t, delta: -qty, location, owner }), createdAt: t };
+      });
+      return { put, value: () => put };
+    });
+  }
+
   /** 1.30: links the two halves of a move between projects. Each half keeps the other
    *  half's product, project and place, so History can show both ends without a lookup. */
   function linkPair(out, inn) {
@@ -870,6 +888,14 @@ const DB = (() => {
     await change({ movementId: id }, ({ m0, m1 }) => ({ del: [m0.id, ...(m1 ? [m1.id] : [])] }));
   }
 
+  /** 1.37: Undo of removeMany: takes its entries out again, all together. */
+  async function deleteMovements(ids) {
+    const found = (await Promise.all(ids.map(id => get('movements', id)))).filter(Boolean);
+    if (!found.length) return;
+    const pids = uniq(found.map(m => m.productId));
+    await change({ productId: pids[0], also: pids.slice(1) }, () => ({ del: found.map(m => m.id) }));
+  }
+
   // ---------- backup & restore ----------
   const DATA_STORES = ['projects', 'products', 'movements'];
 
@@ -984,7 +1010,7 @@ const DB = (() => {
   return {
     open, listProjects, getProject, setArchived, saveProject, deleteProject, deleteProjects, deleteProducts, deleteAll,
     listProducts, getProduct, saveProduct, deleteProduct,
-    listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
+    listMovements, addMovement, addTransfer, updateTransfer, isXfer, projectNames, setCount, updateMovement, updateMovementNote, deleteMovement, removeMany, deleteMovements, recentNotes, persist, getDraft, setDraft, clearDraft, storageInfo,
     getLocCounts, saveLocCount, getCountDrafts, setCountDraft,
     bucketsOf, sortMoves, firstNewDip, isLow, warns, warnOn, setWarnings, setLowStock, listNames, addName, renameName, removeName, setProjectNames, stockRows,
     listLocPhotos, addLocPhoto, renameLocPhoto, removeLocPhoto,
