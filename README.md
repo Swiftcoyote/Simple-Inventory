@@ -107,8 +107,9 @@ A phone-first inventory tracker that works offline and installs to your home scr
   and *Show QR code* (made on the phone by the bundled ZXing, works offline). Notes that each
   person gets their own separate copy with no syncing, plus an install tip.
 
-- **Backup and export** (Settings › Your data): *Back up now* makes one JSON file with everything
-  (photos as data URLs) to share or save; *Restore from backup* replaces all data with a
+- **Backup and export** (Settings › Your data): *Back up now* makes one .zip file with everything
+  (1.38: photos as normal pictures), shows progress, reads the file back to check it, then offers
+  *Save to phone*; *Restore from backup* replaces all data with a
   backup file, after keeping a safety copy (*Undo last restore*). *Export to spreadsheet*
   makes Stock and History CSV files for one project or all, with location and owner columns.
   A reminder shows on the home screen after 7 days without a backup (can be turned off).
@@ -157,6 +158,7 @@ When releasing:
 
 ## Files
 - `index.html`, `styles.css`, `app.js` — UI (no build step), including Settings, Help and What's New
+- `zip.js` — reads and writes the backup .zip files
 - `changelog.js` — release notes and the current version/build
 - `db.js` — storage layer and data model
 - `vendor/` — barcode and text-reading libraries (1.15), loaded only when first used; kept in a separate service-worker cache. See `vendor/README.md`.
@@ -168,9 +170,11 @@ See the comment at the top of `db.js`. Movements record `delta`, `kind` (`in`/`o
 and `edits` when used). Stock per place is the sum of entries there; `product.stock` is the total.
 This is what reports, CSV export and backup/restore read.
 
-**Backup file** (`inventory-backup-YYYY-MM-DD.json`): `{ app: "simple-inventory", format: 1, version,
-build, createdAt, counts, data: { projects, products, movements } }`, the stores as-is with each
-`photo` as a data URL. Restore rejects other files, files from a newer build, and damaged files,
+**Backup file** (`inventory-backup-YYYY-MM-DD.zip`, since 1.38; written and read by `zip.js`):
+`inventory.json` = `{ app: "simple-inventory", format: 2, version, build, createdAt, counts, data:
+{ projects, products, movements, … } }`, the stores as-is with each photo as `{ file, type }`, and the
+photos in `photos/`. Format 1 (before 1.38) was one `.json` file with each photo as a data URL; restore
+still reads it. Restore rejects other files, files from a newer build, and damaged files,
 and recomputes each `product.stock` from its entries. The `meta` store (DB version 3) keeps
 `beforeRestore`, the data as it was before the last restore. Products keep a `barcode`
 field (store barcode linked to the product).
