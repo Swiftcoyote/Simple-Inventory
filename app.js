@@ -3767,17 +3767,17 @@
   }
 
   // ---------- backup, restore & export ----------
-  // A backup is one JSON file: { app, format, version, build, createdAt, counts, data }.
-  // data holds every project, product and entry exactly as stored; photos become
-  // data: URLs so the file is self-contained. Nothing leaves the phone unless the
-  // user shares or saves the file themselves.
-  const BACKUP_APP = 'simple-inventory', BACKUP_FORMAT = 1;
+  // Since 1.38 a backup is a .zip: inventory.json = { app, format: 2, version, build,
+  // createdAt, counts, data }, plus every photo as a normal picture in photos/. data holds
+  // every project, product and entry exactly as stored, with { file, type } in place of each
+  // photo. Before 1.38 it was one JSON file (format 1) with the photos as data: URLs, which
+  // stopped working at about 1,300 photos because the browser limits how long one text can
+  // be. Restore still reads those. Nothing leaves the phone unless the user shares or saves
+  // the file themselves.
+  const BACKUP_APP = 'simple-inventory', BACKUP_FORMAT = 2, BACKUP_DATA = 'inventory.json';
   const REMIND_DAYS = 7;
   const DAY = 86400000;
 
-  const blobToDataUrl = (b) => new Promise((res, rej) => {
-    const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b);
-  });
   function dataUrlToBlob(u) {
     const m = /^data:([^;,]*)(;base64)?,(.*)$/s.exec(u || '');
     if (!m) return null;
@@ -3786,7 +3786,7 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new Blob([bytes], { type: m[1] || 'image/jpeg' });
   }
-  const fmtSize = (n) => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+  const fmtSize = (n) => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : n < 1024 ** 3 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(1)} GB`;
   const countsOf = (d) => ({
     projects: d.projects.length, products: d.products.length, entries: d.movements.length,
     photos: d.products.reduce((a, p) => a + (p.photo ? 1 : 0) + (p.morePhotos || []).length, 0) + Object.values(d.locPhotos || {}).reduce((a, l) => a + l.length, 0),
@@ -3812,29 +3812,85 @@
     },
   };
 
-  async function makeBackupFile() {
+  /** A sheet with a progress bar. step(text, done, total) updates it, and throws { code:
+   *  'CANCELLED' } once the person has tapped Cancel or closed the sheet. */
+  function progressSheet(title, text) {
+    let stopped = false, $text, $bar;
+    const close = sheet(`<h3>${esc(title)}</h3><p class="desc" data-a="text" role="status">${esc(text)}</p>
+      <progress class="wait-bar" max="1" value="0"></progress>
+      <p class="desc hint">Keep the app open until this is done.</p>
+      <div class="menu"><button class="btn ghost" data-a="no">Cancel</button></div>`,
+      (el, shut) => {
+        $text = el.querySelector('[data-a=text]'); $bar = el.querySelector('progress');
+        el.querySelector('[data-a=no]').onclick = () => { stopped = true; shut(); };
+      }, { still: true, onDismiss: () => { stopped = true; } });
+    return {
+      close,
+      step(t, done, total) {
+        if (stopped) throw Object.assign(new Error('Cancelled'), { code: 'CANCELLED' });
+        $text.textContent = t; $bar.value = total ? done / total : 0;
+      },
+    };
+  }
+
+  /** Makes a photo's file name in the backup from words like the project and part number,
+   *  so the pictures make sense when the zip is opened on a computer. */
+  function photoNamer() {
+    const used = new Set();
+    const clean = (t) => Array.from(String(t || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').trim()).slice(0, 60).join('').replace(/[. ]+$/, '') || 'Unnamed';
+    return (folder, name, blob) => {
+      const ext = { 'image/png': 'png', 'image/webp': 'webp' }[blob.type] || 'jpg';
+      const base = `photos/${clean(folder)}/${clean(name)}`;
+      let file = `${base}.${ext}`;
+      for (let n = 2; used.has(file.toLowerCase()); n++) file = `${base} (${n}).${ext}`;
+      used.add(file.toLowerCase());
+      return file;
+    };
+  }
+
+  async function makeBackupFile(step) {
     const data = await DB.exportAll();
-    const products = [];
-    for (const p of data.products) {
-      const more = [];
-      for (const b of p.morePhotos || []) more.push(await blobToDataUrl(b));
-      products.push({ ...p, photo: p.photo ? await blobToDataUrl(p.photo) : null, morePhotos: more });
-    }
+    const photos = [], nameFor = photoNamer();
+    const put = (folder, name, blob) => {
+      const file = nameFor(folder, name, blob);
+      photos.push({ name: file, blob });
+      return { file, type: blob.type || 'image/jpeg' };
+    };
+    const projName = Object.fromEntries(data.projects.map(p => [p.id, p.name]));
+    const products = data.products.map(p => {
+      const save = (b) => put(projName[p.projectId], p.partNumber || p.description, b);
+      return { ...p, photo: p.photo ? save(p.photo) : null, morePhotos: (p.morePhotos || []).map(save) };
+    });
     const locPhotos = {};
     for (const [n, list] of Object.entries(data.locPhotos || {})) {
-      locPhotos[n] = [];
-      for (const x of list) locPhotos[n].push({ ...x, photo: await blobToDataUrl(x.photo) });
+      locPhotos[n] = list.map(x => ({ ...x, photo: put('Storage locations', `${n} - ${x.label}`, x.photo) }));
     }
-    const createdAt = new Date().toISOString();
     const out = {
-      app: BACKUP_APP, format: BACKUP_FORMAT, version: APP_VERSION, build: APP_BUILD, createdAt,
+      app: BACKUP_APP, format: BACKUP_FORMAT, version: APP_VERSION, build: APP_BUILD, createdAt: new Date().toISOString(),
       counts: countsOf(data), data: {
         projects: data.projects, products, movements: data.movements, people: data.people,
         locations: data.locations, owners: data.owners, locPhotos, units: data.units, locCounts: data.locCounts,
       },
     };
-    const file = new File([JSON.stringify(out)], `inventory-backup-${toDateInput()}.json`, { type: 'application/json' });
+    const files = [{ name: BACKUP_DATA, blob: new Blob([JSON.stringify(out)], { type: 'application/json' }) }, ...photos];
+    const total = photos.length;
+    // Making the file is the first half of the bar and checking it the second.
+    const zip = await Zip.build(files, (i) => step(i ? `Photo ${N(i)} of ${N(total)}` : 'Preparing your backup…', i, files.length * 2));
+    const file = new File([zip], `inventory-backup-${toDateInput()}.zip`, { type: 'application/zip' });
+    await checkBackup(file, files, out, step);
     return { file, counts: out.counts };
+  }
+
+  /** Reads a finished backup back, start to end, and throws unless everything is in it. */
+  async function checkBackup(file, files, out, step) {
+    const zip = await Zip.open(file);
+    if (zip.names.length !== files.length) throw new Error('Backup check: files are missing');
+    for (let i = 0; i < files.length; i++) {
+      step(i ? `Checking photo ${N(i)} of ${N(files.length - 1)}` : 'Checking the backup…', files.length + i, files.length * 2);
+      const bytes = await zip.read(files[i].name);
+      if (bytes.length !== files[i].blob.size) throw new Error(`Backup check: ${files[i].name} is wrong`);
+      if (!i && JSON.stringify(JSON.parse(new TextDecoder().decode(bytes)).counts) !== JSON.stringify(out.counts)) throw new Error('Backup check: counts are wrong');
+    }
   }
 
   /** Opens the phone's Share sheet. true = shared, false = cancelled. */
@@ -3850,17 +3906,23 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
+  /** Chrome and other Android browsers say they can share a .zip and then refuse it. */
+  const REFUSES_ZIP = /Android|Chrome\//.test(navigator.userAgent);
+
   /** The file is ready: Share (when the phone can) or Save to phone. Built first and
-   *  shared on a fresh tap, because phones only open the Share sheet straight after a tap. */
-  function fileReadySheet(files, { title, desc, onSent }) {
-    const share = files.every(canShareFile) && (files.length === 1 || canShareMany(files));
+   *  shared on a fresh tap, because phones only open the Share sheet straight after a tap.
+   *  saveFirst: Save to phone is the main button, with Share under it. */
+  function fileReadySheet(files, { title, desc, onSent, saveFirst = false }) {
+    const share = files.every(canShareFile) && (files.length === 1 || canShareMany(files))
+      && !(REFUSES_ZIP && files.some(f => f.type === 'application/zip'));
+    const shareBtn = share ? `<button class="btn ${saveFirst ? '' : 'primary'}" data-a="share">Share or save…</button>` : '';
+    const saveBtn = `<button class="btn ${share && !saveFirst ? '' : 'primary'}" data-a="save">Save to phone (Downloads)</button>`;
     const size = files.reduce((a, f) => a + f.size, 0);
     sheet(`<h3>${esc(title)}</h3>
       <p class="desc">${desc}</p>
       <div class="file-list">${files.map(f => `<div class="file-name">${esc(f.name)}</div>`).join('')}<div class="muted">${fmtSize(size)}</div></div>
       <div class="menu">
-        ${share ? `<button class="btn primary" data-a="share">Share or save…</button>` : ''}
-        <button class="btn ${share ? '' : 'primary'}" data-a="save">Save to phone (Downloads)</button>
+        ${saveFirst ? saveBtn + shareBtn : shareBtn + saveBtn}
         <button class="btn ghost" data-a="no">Close</button>
       </div>`,
       (el, close) => {
@@ -3878,25 +3940,56 @@
   const canShareMany = (files) => { try { return !!navigator.canShare?.({ files }); } catch { return false; } };
 
   async function backupNow() {
-    sheet(`<h3>Back up</h3><p class="desc">Preparing your backup…</p>`);
+    const prog = progressSheet('Back up', 'Preparing your backup…');
     let made;
-    try { made = await makeBackupFile(); }
-    catch (e) { console.error(e); dismissAll(); toast('Could not make the backup'); return; }
+    try { made = await makeBackupFile(prog.step); }
+    catch (e) {
+      if (e.code === 'CANCELLED') { toast('Backup cancelled'); return; }
+      console.error(e); prog.close();
+      infoSheet("Couldn't make the backup", e.code === 'TOO_BIG'
+        ? 'Your photos are more than one backup file can hold (4 GB). Delete some photos or finished projects, then try again.'
+        : 'Your inventory is safe and nothing was changed. Your phone may be low on space: free some up, then try again.');
+      return;
+    }
     fileReadySheet([made.file], {
-      title: 'Backup ready',
-      desc: `Holds ${esc(countsText(made.counts))}. Keep it somewhere off this phone, like Google Drive, iCloud Drive or an email to yourself.`,
-      onSent: () => {
+      title: 'Backup ready', saveFirst: true,
+      desc: `Checked, and everything is in it: ${esc(countsText(made.counts))}. Save it, then keep a copy somewhere off this phone.`,
+      onSent: (how) => {
         ls.set('lastBackup', new Date().toISOString());
-        toast('Backup saved');
         render();
+        if (how === 'saved') afterSaveSheet(made.file.name); else toast('Backup saved');
       },
     });
   }
 
-  /** Reads a backup file. Throws with a message for the user if it isn't one. */
-  async function readBackup(file) {
-    let obj;
-    try { obj = JSON.parse(await file.text()); } catch { throw new Error("This isn't a Simple Inventory backup file."); }
+  /** After Save to phone: how to get the backup off the phone. */
+  const afterSaveSheet = (name) => sheet(`<h3>Now copy it off this phone</h3>
+    <p class="desc">The backup is saving to your <b>Downloads</b>. A big one can take a minute. If this phone is lost, a copy somewhere else is what saves you.</p>
+    <div class="file-list"><div class="file-name">${esc(name)}</div></div>
+    <ol class="steps">
+      <li>Wait until your phone says the download is done.</li>
+      <li>Open the <b>Google Drive</b> app.</li>
+      <li>Tap <b>+</b>, then <b>Upload</b>.</li>
+      <li>Open <b>Downloads</b> and tap the file above.</li>
+    </ol>
+    <div class="menu"><button class="btn primary" data-a="ok">Done</button></div>`,
+    (el, close) => { el.querySelector('[data-a=ok]').onclick = close; });
+
+  const infoSheet = (title, text) => sheet(`<h3>${esc(title)}</h3><p class="desc">${esc(text)}</p><div class="menu"><button class="btn" data-a="ok">OK</button></div>`,
+    (el, close) => { el.querySelector('[data-a=ok]').onclick = close; });
+
+  /** Reads a backup file, .zip (1.38) or .json (before). Throws with a message for the
+   *  user if it isn't one. */
+  async function readBackup(file, step) {
+    const DAMAGED = 'This backup file is damaged or incomplete, so nothing was changed.';
+    let obj, zip = null;
+    if (await Zip.isZip(file).catch(() => { throw new Error("Couldn't open this file. If it's in Google Drive, download it to your phone first, then try again."); })) {
+      try { zip = await Zip.open(file); } catch { throw new Error(DAMAGED); }
+      if (!zip.names.includes(BACKUP_DATA)) throw new Error("This isn't a Simple Inventory backup file.");
+      try { obj = JSON.parse(new TextDecoder().decode(await zip.read(BACKUP_DATA))); } catch { throw new Error(DAMAGED); }
+    } else {
+      try { obj = JSON.parse(await file.text()); } catch { throw new Error("This isn't a Simple Inventory backup file."); }
+    }
     if (!obj || obj.app !== BACKUP_APP || !obj.data) throw new Error("This isn't a Simple Inventory backup file.");
     if (obj.format > BACKUP_FORMAT || obj.build > APP_BUILD) throw new Error(`This backup was made by a newer version (${obj.version} build ${obj.build}). Update the app first: close it fully and open it again.`);
     const { projects, products, movements, people, locations, owners, locPhotos, units, locCounts } = obj.data;
@@ -3904,11 +3997,13 @@
       && projects.every(p => p && p.id && typeof p.name === 'string')
       && products.every(p => p && p.id && p.projectId)
       && movements.every(m => m && m.id && m.productId && typeof m.at === 'string' && typeof m.delta === 'number');
-    if (!ok) throw new Error('This backup file is damaged or incomplete, so nothing was changed.');
+    if (!ok) throw new Error(DAMAGED);
+    if (zip) await loadPhotos(obj, zip, step).catch(e => { throw e.code === 'CANCELLED' ? e : new Error(DAMAGED); });
+    const toBlob = (x) => x instanceof Blob ? x : typeof x === 'string' ? dataUrlToBlob(x) : null;
     const data = {
       projects,
-      products: products.map(p => ({ ...p, photo: typeof p.photo === 'string' ? dataUrlToBlob(p.photo) : null,
-        morePhotos: (Array.isArray(p.morePhotos) ? p.morePhotos : []).filter(x => typeof x === 'string').map(dataUrlToBlob).filter(Boolean) })),
+      products: products.map(p => ({ ...p, photo: toBlob(p.photo),
+        morePhotos: (Array.isArray(p.morePhotos) ? p.morePhotos : []).map(toBlob).filter(Boolean) })),
       movements,
     };
     if (Array.isArray(people)) data.people = people.filter(n => typeof n === 'string');
@@ -3924,8 +4019,8 @@
     if (locPhotos && typeof locPhotos === 'object') {
       data.locPhotos = {};
       for (const [n, list] of Object.entries(locPhotos)) {
-        const ok = (Array.isArray(list) ? list : []).filter(x => x && typeof x.photo === 'string')
-          .map(x => ({ id: x.id || String(Math.random()).slice(2), label: String(x.label || 'Photo'), at: x.at, photo: dataUrlToBlob(x.photo) }))
+        const ok = (Array.isArray(list) ? list : []).filter(Boolean)
+          .map(x => ({ id: x.id || String(Math.random()).slice(2), label: String(x.label || 'Photo'), at: x.at, photo: toBlob(x.photo) }))
           .filter(x => x.photo);
         if (ok.length) data.locPhotos[n] = ok;
       }
@@ -3933,30 +4028,73 @@
     return { createdAt: obj.createdAt, version: obj.version, build: obj.build, data, counts: countsOf(data) };
   }
 
+  /** Swaps each { file, type } in a .zip backup's data for the photo itself, read and
+   *  checked one at a time. Throws if any photo is missing or damaged. */
+  async function loadPhotos(obj, zip, step) {
+    const slots = [];
+    const add = (o, k) => { if (o[k]) slots.push([o, k]); };
+    for (const p of obj.data.products) {
+      add(p, 'photo');
+      if (Array.isArray(p.morePhotos)) p.morePhotos.forEach((_, i) => add(p.morePhotos, i));
+    }
+    for (const list of Object.values(obj.data.locPhotos || {})) for (const x of list) add(x, 'photo');
+    for (let i = 0; i < slots.length; i++) {
+      const [o, k] = slots[i];
+      step(`Photo ${N(i + 1)} of ${N(slots.length)}`, i, slots.length);
+      o[k] = new Blob([await zip.read(o[k].file)], { type: o[k].type || 'image/jpeg' });
+    }
+  }
+
+  /** Bytes of photos in some data. */
+  const photoBytes = (d) => d.products.reduce((a, p) => productPhotos(p).reduce((b, x) => b + x.size, a), 0)
+    + Object.values(d.locPhotos || {}).flat().reduce((a, x) => a + (x.photo?.size || 0), 0);
+
+  const noRoomSheet = (need) => infoSheet('Not enough room to restore',
+    `This needs about ${fmtSize(need)} free, for the backup and a safety copy of what's on this phone now. Nothing was changed. Delete some files or apps, then try again.`);
+
   function restorePick() {
     const inp = document.createElement('input');
-    inp.type = 'file'; inp.accept = '.json,application/json';
+    inp.type = 'file'; inp.accept = '.zip,.json,application/zip,application/x-zip-compressed,application/json';
     inp.onchange = async () => {
       const file = inp.files?.[0];
       if (!file) return;
-      let b;
-      try { b = await readBackup(file); }
-      catch (e) { sheet(`<h3>Can't restore</h3><p class="desc">${esc(e.message)}</p><div class="menu"><button class="btn" data-a="ok">OK</button></div>`, (el, close) => { el.querySelector('[data-a=ok]').onclick = close; }); return; }
-      const cur = countsOf(await DB.exportAll());
+      const prog = progressSheet('Reading the backup', 'Opening the file…');
+      let b, now;
+      try {
+        b = await readBackup(file, prog.step);
+        now = await DB.exportAll();
+        prog.step('Checking for room…', 1, 1);
+      } catch (e) {
+        if (e.code === 'CANCELLED') { toast('Restore cancelled. Nothing was changed.'); return; }
+        console.error(e); prog.close();
+        infoSheet("Can't restore", e.message);
+        return;
+      }
+      // Until the restore is done, the phone holds the backup's photos and a second copy of
+      // its own. Browsers only give a rough idea of the room left, so running out while
+      // saving is handled below too (nothing is changed then either).
+      const need = Math.ceil((photoBytes(b.data) + photoBytes(now)) * 1.05);
+      const room = await DB.storageInfo();
+      if (room?.quota && need > room.quota - room.usage) { noRoomSheet(need); return; }
       sheet(`<h3>Restore this backup?</h3>
         <dl class="entry">
           <dt>Made</dt><dd>${b.createdAt ? esc(fmtStamp(b.createdAt)) : 'Unknown'}</dd>
           <dt>App</dt><dd>Version ${esc(b.version)} · Build ${esc(b.build)}</dd>
           <dt>Holds</dt><dd>${esc(countsText(b.counts))}</dd>
         </dl>
-        <p class="desc warn-box"><b>Everything on this phone will be replaced</b> (now ${esc(countsText(cur))}). A safety copy of it is kept, so you can undo this from Settings › Your data.</p>
+        <p class="desc warn-box"><b>Everything on this phone will be replaced</b> (now ${esc(countsText(countsOf(now)))}). A safety copy of it is kept, so you can undo this from Settings › Your data.</p>
         <div class="actions"><button class="btn" data-a="no">Cancel</button><button class="btn out" data-a="ok">Replace</button></div>`,
         (el, close) => {
           el.querySelector('[data-a=no]').onclick = close;
           el.querySelector('[data-a=ok]').onclick = async () => {
-            close();
+            const done = sheet('<h3>Restoring…</h3><p class="desc" role="status">Saving everything to this phone. Keep the app open until this is done.</p>', null, { still: true });
             try { await DB.replaceAll(b.data); }
-            catch (e) { console.error(e); toast('Restore failed. Nothing was changed.'); return; }
+            catch (e) {
+              console.error(e); done();
+              infoSheet('Restore failed', 'Nothing was changed. Your phone may be out of space: delete some files or apps, then try again.');
+              return;
+            }
+            done();
             toast('Backup restored');
             go('#/');
           };
@@ -5555,10 +5693,11 @@
         `You can also open it from a storage location, product owner or team member on the <b>Lists</b> tab, or a product on the <b>Inventory</b> tab. It then starts on <b>All time</b>.`]],
       ['Backup, restore and export', [
         `Your inventory is only on this phone, so back up now and then.`,
-        `<b>Back up:</b> Settings › <b>Your data</b> › <b>Back up now</b>, then <b>Share or save…</b> (Google Drive, Files, email to yourself) or <b>Save to phone</b> (Downloads).`,
-        `The file holds every project, product, photo, storage location, product owner, team member and History entry.`,
+        `<b>Back up:</b> Settings › <b>Your data</b> › <b>Back up now</b>, then <b>Save to phone (Downloads)</b>. With lots of photos this takes a little while, so keep the app open.`,
+        `<b>Copy it off your phone:</b> open the <b>Google Drive</b> app, tap <b>+</b> › <b>Upload</b>, open <b>Downloads</b> and tap the file. On an iPhone you can also tap <b>Share or save…</b>.`,
+        `The file holds every project, product, photo, storage location, product owner, team member and History entry. It's a .zip, so you can open it on a computer to see the photos. The app checks the file before you save it.`,
         `When a backup is overdue, a red <b>Last backup</b> line shows at the top of Settings › <b>App</b>, and the Projects screen reminds you after 7 days. Turn the reminder off with <b>Backup reminder</b>.`,
-        `<b>Restore:</b> tap <b>Restore from backup</b> and pick the file. Check what's in it, then tap <b>Replace</b> to swap everything on this phone for it.`,
+        `<b>Restore:</b> tap <b>Restore from backup</b> and pick the file (.zip, or .json from before version 1.38). If it's in Google Drive, download it to your phone first. Check what's in it, then tap <b>Replace</b> to swap everything on this phone for it.`,
         `Restored the wrong file? Tap <b>Undo last restore</b>.`,
         `<b>Export:</b> tap <b>Export to spreadsheet (CSV)</b> (or a project's <b>⋮</b> › <b>Export to spreadsheet (CSV)</b>). Pick a project or All projects, and the <b>Stock list</b> and/or <b>History</b>. Opens in Excel, Google Sheets or Numbers. Files are named like "Stock list - Westgate - 2026-12-23".`]],
       ['Deleting and Undo', [

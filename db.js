@@ -79,8 +79,10 @@ const DB = (() => {
         if (e.oldVersion > 0 && e.oldVersion < 4) seedShared(req.transaction);
         // Future versions: add `if (e.oldVersion < 5) { ... }` blocks here.
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      // The browser closes the connection itself if the phone's storage fills up; opening a new
+      // one next time keeps the app working (1.38).
+      req.onsuccess = () => { req.result.onclose = () => { dbp = null; }; resolve(req.result); };
+      req.onerror = () => { dbp = null; reject(req.error); };
     });
     return dbp;
   }

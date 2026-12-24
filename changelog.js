@@ -4,6 +4,17 @@
  * to match (e.g. '1.1-build2'). Builds count up and never reset. */
 window.CHANGELOG = [
   {
+    version: '1.38', build: 43, date: '2026-12-24',
+    title: 'Backups for lots of photos',
+    changes: [
+      'Backups no longer stop working when you have a lot of photos. The old kind could fail at about 1,300 photos, or fewer on some phones.',
+      'A backup is now a .zip file. Open it on a computer to see your photos, named by project and part number.',
+      'Back up now shows its progress, like Photo 120 of 900, and checks the finished file before you save it.',
+      'Save to phone is the main button, followed by the steps to copy the backup to Google Drive.',
+      'Restore opens both new backups and the ones you already have. If there isn\'t enough room, it tells you and changes nothing.',
+    ],
+  },
+  {
     version: '1.37', build: 42, date: '2026-12-23',
     title: 'Remove several products at once',
     changes: [

@@ -2,14 +2,14 @@
  * Bump VERSION whenever any app file changes so phones pick up the update.
  * Files are fetched with cache:'reload' so a new version never picks up stale
  * copies from the browser's HTTP cache (GitHub Pages caches files for 10 min). */
-const VERSION = '1.37-build42';
+const VERSION = '1.38-build43';
 const CACHE = `inventory-${VERSION}`;
 // Barcode and text-reader files (1.15, about 11 MB) are only fetched when first used, and
 // kept in their own cache that app updates don't clear, so they download just once.
 // Bump VENDOR only when a file in vendor/ changes.
 const VENDOR = 'inventory-vendor-1';
 const SHELL = [
-  './', 'index.html', 'styles.css', 'changelog.js', 'db.js', 'app.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'changelog.js', 'db.js', 'zip.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png',
 ];
 
